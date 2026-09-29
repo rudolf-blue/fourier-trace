@@ -9,6 +9,10 @@ pub struct Region {
 }
 
 pub fn regions(q: &Quant, m: usize) -> Vec<Region> {
+    regions_with(q, m, 0.0, 1)
+}
+
+pub fn regions_with(q: &Quant, m: usize, sp: f64, passes: usize) -> Vec<Region> {
     let (id, n) = comps(&q.lab, q.w, q.h);
     let mut px = vec![vec![]; n];
     for (i, &c) in id.iter().enumerate() {
@@ -19,7 +23,14 @@ pub fn regions(q: &Quant, m: usize) -> Vec<Region> {
         let loops: Vec<_> = edge_loops(ps, &id, c as u32, q.w, q.h)
             .into_iter()
             .filter(|l| l.len() >= 8)
-            .map(|l| resample(&chaikin(&l), m))
+            .map(|l| {
+                let mut v: Vec<Pt> = l.iter().map(|p| (p.0 as f64, p.1 as f64)).collect();
+                for _ in 0..passes {
+                    v = chaikin(&v);
+                }
+                let n = if sp > 0.0 { ((perim(&v) / sp) as usize).next_power_of_two().clamp(32, m) } else { m };
+                resample(&v, n)
+            })
             .collect();
         if !loops.is_empty() {
             out.push(Region { color: q.lab[ps[0]], area: ps.len(), loops });
@@ -67,12 +78,12 @@ fn edge_loops(ps: &[usize], id: &[u32], c: u32, w: usize, h: usize) -> Vec<Vec<(
     loops
 }
 
-fn chaikin(l: &[(i32, i32)]) -> Vec<Pt> {
+fn chaikin(l: &[Pt]) -> Vec<Pt> {
     let n = l.len();
     (0..n)
         .flat_map(|i| {
             let (a, b) = (l[i], l[(i + 1) % n]);
-            let (ax, ay, bx, by) = (a.0 as f64, a.1 as f64, b.0 as f64, b.1 as f64);
+            let (ax, ay, bx, by) = (a.0, a.1, b.0, b.1);
             [(0.75 * ax + 0.25 * bx, 0.75 * ay + 0.25 * by), (0.25 * ax + 0.75 * bx, 0.25 * ay + 0.75 * by)]
         })
         .collect()
@@ -80,6 +91,10 @@ fn chaikin(l: &[(i32, i32)]) -> Vec<Pt> {
 
 fn dist(a: Pt, b: Pt) -> f64 {
     (b.0 - a.0).hypot(b.1 - a.1)
+}
+
+fn perim(l: &[Pt]) -> f64 {
+    (0..l.len()).map(|i| dist(l[i], l[(i + 1) % l.len()])).sum()
 }
 
 pub fn resample(l: &[Pt], m: usize) -> Vec<Pt> {
@@ -137,6 +152,14 @@ mod tests {
         assert_eq!(rs[1].loops.len(), 1);
         assert!((area(&rs[1].loops[0]) - 100.0).abs() < 2.0);
         assert!(rs.iter().all(|r| r.loops.iter().all(|l| l.len() == 256)));
+    }
+
+    #[test]
+    fn points_follow_length() {
+        let rs = regions_with(&square(), 1024, 2.0, 2);
+        let mut n: Vec<usize> = rs[0].loops.iter().map(|l| l.len()).collect();
+        n.sort();
+        assert_eq!(n, vec![32, 64]);
     }
 
     #[test]

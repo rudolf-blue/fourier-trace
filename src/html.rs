@@ -1,5 +1,4 @@
 use crate::anim::Anim;
-use crate::raster::BG;
 use crate::Rgb;
 use std::fmt::Write;
 
@@ -10,7 +9,7 @@ fn hex(c: Rgb) -> String {
 pub fn svg(a: &Anim, hidden: bool) -> String {
     let mut s = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {} {}"><rect width="100%" height="100%" fill="{}"/>"#,
-        a.w, a.h, hex(BG)
+        a.w, a.h, hex(a.th.bg)
     );
     for r in 0..a.col.len() {
         let mut d = String::new();
@@ -27,14 +26,23 @@ pub fn svg(a: &Anim, hidden: bool) -> String {
 }
 
 pub fn page(a: &Anim, sec: f64) -> String {
-    let n = a.tr.first().map_or(0, |t| t.pts.len());
     let lw = a.w.max(a.h) as f64 / 400.0;
-    let mut j = format!(r#"{{"len":{},"sec":{},"n":{},"lw":{:.2},"done":{:?},"tr":["#, a.len, sec, n, lw, a.done);
+    let th = &a.th;
+    let mut j = format!(
+        r#"{{"len":{},"sec":{},"lw":{:.2},"done":{:?},"col":["{}","{}","{}"],"tr":["#,
+        a.len,
+        sec,
+        lw,
+        a.done,
+        hex(th.circ),
+        hex(th.arm),
+        hex(th.pen)
+    );
     for (i, t) in a.tr.iter().enumerate() {
         if i > 0 {
             j.push(',');
         }
-        write!(j, r#"{{"r":{},"s":{},"t":["#, t.reg, t.slot).unwrap();
+        write!(j, r#"{{"r":{},"a":{:.4},"d":{:.4},"n":{},"t":["#, t.reg, t.start, t.dur, t.pts.len()).unwrap();
         for (k, x) in t.terms.iter().enumerate() {
             write!(j, "{}[{},{:.3},{:.3}]", if k > 0 { "," } else { "" }, x.f, x.c.0, x.c.1).unwrap();
         }
@@ -43,7 +51,7 @@ pub fn page(a: &Anim, sec: f64) -> String {
     j.push_str("]}");
     format!(
         "<!doctype html><meta charset=utf-8><title>fourier-trace</title>\n<style>body{{margin:0;background:{}}}svg{{width:100vw;height:100vh;display:block}}</style>\n{}\n<script>\nconst D={};\n{}</script>\n",
-        hex(BG),
+        hex(a.th.bg),
         svg(a, true),
         j,
         JS
@@ -56,7 +64,7 @@ const mk = (c, w) => {
   p.setAttribute('fill', 'none'); p.setAttribute('stroke', c); p.setAttribute('stroke-width', w);
   svg.append(p); return p;
 };
-const circ = mk('#46465a', D.lw), arm = mk('#8c8ca0', D.lw), pen = mk('#fff', D.lw * 1.5);
+const circ = mk(D.col[0], D.lw), arm = mk(D.col[1], D.lw), pen = mk(D.col[2], D.lw * 1.5);
 const chain = (ts, s) => {
   let x = 0, y = 0;
   return ts.map(([f, re, im]) => {
@@ -65,25 +73,25 @@ const chain = (ts, s) => {
     return [x, y];
   });
 };
-for (const tr of D.tr) tr.pts = Array.from({ length: D.n }, (_, i) => chain(tr.t, i / D.n).at(-1));
+for (const tr of D.tr) tr.pts = Array.from({ length: tr.n }, (_, i) => chain(tr.t, i / tr.n).at(-1));
 const P = q => q[0].toFixed(1) + ' ' + q[1].toFixed(1), line = ps => 'M' + ps.map(P).join('L');
 let t0 = null;
 document.onclick = () => t0 = null;
 function step(now) {
   if (t0 === null) t0 = now;
-  const t = Math.min((now - t0) / 1000 / D.sec, D.len), b = Math.floor(t), ph = t - b;
+  const t = Math.min((now - t0) / 1000 / D.sec, D.len);
   let c = '', a = '', p = '';
-  regs.forEach((el, r) => el.setAttribute('display', D.done[r] < b ? 'inline' : 'none'));
+  regs.forEach((el, r) => el.setAttribute('display', D.done[r] <= t ? 'inline' : 'none'));
   for (const tr of D.tr) {
-    if (tr.s === b) {
-      const ch = chain(tr.t, ph);
+    if (tr.a <= t && t < tr.a + tr.d) {
+      const ph = (t - tr.a) / tr.d, ch = chain(tr.t, ph);
       for (let j = 1; j < ch.length; j++) {
         const [x, y] = ch[j - 1], r = Math.hypot(tr.t[j][1], tr.t[j][2]);
         if (r > D.lw) c += `M${x - r} ${y}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0`;
         a += 'M' + P(ch[j - 1]) + 'L' + P(ch[j]);
       }
-      p += line(tr.pts.slice(0, Math.floor(ph * D.n)).concat([ch.at(-1)]));
-    } else if (tr.s < b && D.done[tr.r] >= b) p += line(tr.pts) + 'Z';
+      p += line(tr.pts.slice(0, Math.floor(ph * tr.n)).concat([ch.at(-1)]));
+    } else if (tr.a + tr.d <= t && D.done[tr.r] > t) p += line(tr.pts) + 'Z';
   }
   circ.setAttribute('d', c); arm.setAttribute('d', a); pen.setAttribute('d', p);
   requestAnimationFrame(step);

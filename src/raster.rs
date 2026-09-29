@@ -1,13 +1,23 @@
-use crate::anim::Anim;
+use crate::anim::{Anim, Frame};
 use crate::fft::chain;
 use crate::{Pt, Rgb};
 
-pub const BG: Rgb = [18, 18, 24];
-pub const CIRC: Rgb = [70, 70, 90];
-pub const ARM: Rgb = [140, 140, 160];
-pub const PEN: Rgb = [255, 255, 255];
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Theme {
+    pub bg: Rgb,
+    pub circ: Rgb,
+    pub arm: Rgb,
+    pub pen: Rgb,
+}
+
+pub const DARK: Theme = Theme { bg: [18, 18, 24], circ: [70, 70, 90], arm: [140, 140, 160], pen: [255, 255, 255] };
+pub const NIGHT: Theme = Theme { bg: [13, 16, 27], circ: [48, 55, 78], arm: [98, 107, 134], pen: [235, 238, 245] };
 
 pub trait Plot {
+    // circles smaller than this are skipped
+    fn tiny(&self) -> f64 {
+        1.0
+    }
     fn dot(&mut self, x: f64, y: f64, c: Rgb);
     fn fill(&mut self, loops: &[Vec<Pt>], c: Rgb);
 
@@ -19,18 +29,28 @@ pub trait Plot {
         }
     }
 
-    fn circle(&mut self, o: Pt, r: f64, c: Rgb) {
-        let n = (r * 1.5).clamp(8.0, 200.0) as usize;
-        let p = |i: usize| {
-            let a = i as f64 / n as f64 * std::f64::consts::TAU;
-            (o.0 + r * a.cos(), o.1 + r * a.sin())
-        };
-        for i in 0..n {
-            self.line(p(i), p(i + 1), c);
+    fn path(&mut self, v: &[Pt], closed: bool, c: Rgb, _wd: f64) {
+        for w in v.windows(2) {
+            self.line(w[0], w[1], c);
         }
+        if closed && v.len() > 1 {
+            self.line(v[v.len() - 1], v[0], c);
+        }
+    }
+
+    fn circle(&mut self, o: Pt, r: f64, c: Rgb, wd: f64) {
+        let n = (r * 1.5).clamp(8.0, 200.0) as usize;
+        let v: Vec<Pt> = (0..n)
+            .map(|i| {
+                let a = i as f64 / n as f64 * std::f64::consts::TAU;
+                (o.0 + r * a.cos(), o.1 + r * a.sin())
+            })
+            .collect();
+        self.path(&v, true, c, wd);
     }
 }
 
+#[derive(Clone)]
 pub struct Img {
     pub w: usize,
     pub h: usize,
@@ -41,17 +61,8 @@ impl Img {
     pub fn new(w: usize, h: usize, c: Rgb) -> Img {
         Img { w, h, px: vec![c; w * h] }
     }
-}
 
-impl Plot for Img {
-    fn dot(&mut self, x: f64, y: f64, c: Rgb) {
-        let (x, y) = (x.floor(), y.floor());
-        if x >= 0.0 && y >= 0.0 && (x as usize) < self.w && (y as usize) < self.h {
-            self.px[y as usize * self.w + x as usize] = c;
-        }
-    }
-
-    fn fill(&mut self, loops: &[Vec<Pt>], c: Rgb) {
+    pub fn scan(&mut self, loops: &[Vec<Pt>], c: Rgb) {
         let ys = loops.iter().flatten().map(|p| p.1);
         let (y0, y1) = ys.fold((f64::MAX, f64::MIN), |(a, b), y| (a.min(y), b.max(y)));
         for y in (y0.max(0.0) as usize)..(y1.max(0.0).ceil() as usize).min(self.h) {
@@ -74,47 +85,192 @@ impl Plot for Img {
                 }
             }
         }
+    }
+}
+
+impl Plot for Img {
+    fn dot(&mut self, x: f64, y: f64, c: Rgb) {
+        let (x, y) = (x.floor(), y.floor());
+        if x >= 0.0 && y >= 0.0 && (x as usize) < self.w && (y as usize) < self.h {
+            self.px[y as usize * self.w + x as usize] = c;
+        }
+    }
+
+    fn fill(&mut self, loops: &[Vec<Pt>], c: Rgb) {
+        self.scan(loops, c);
         // stroke the edge too so neighbours meet
         for l in loops {
-            for i in 0..l.len() {
-                self.line(l[i], l[(i + 1) % l.len()], c);
-            }
+            self.path(l, true, c, 1.0);
         }
     }
 }
 
-fn poly(p: &mut impl Plot, pts: impl Iterator<Item = Pt>, closed: bool) {
-    let v: Vec<Pt> = pts.collect();
-    for w in v.windows(2) {
-        p.line(w[0], w[1], PEN);
+#[derive(Clone)]
+pub struct Aa {
+    pub im: Img,
+    pub lw: f64,
+    cov: Vec<f32>,
+    hit: Vec<usize>,
+}
+
+impl Aa {
+    pub fn new(w: usize, h: usize, c: Rgb, lw: f64) -> Aa {
+        Aa { im: Img::new(w, h, c), lw, cov: vec![0.0; w * h], hit: vec![] }
     }
-    if closed && v.len() > 1 {
-        p.line(v[v.len() - 1], v[0], PEN);
+
+    fn seg(&mut self, a: Pt, b: Pt, r: f64) {
+        let (w, h) = (self.im.w as f64, self.im.h as f64);
+        let x0 = (a.0.min(b.0) - r - 1.0).floor().max(0.0);
+        let y0 = (a.1.min(b.1) - r - 1.0).floor().max(0.0);
+        let x1 = (a.0.max(b.0) + r + 1.0).ceil().min(w);
+        let y1 = (a.1.max(b.1) + r + 1.0).ceil().min(h);
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let l2 = dx * dx + dy * dy;
+        let top = (2.0 * r).min(1.0);
+        let far = (r + 0.5) * (r + 0.5);
+        let mut y = y0;
+        while y < y1 {
+            let mut x = x0;
+            while x < x1 {
+                let (px, py) = (x + 0.5 - a.0, y + 0.5 - a.1);
+                let f = if l2 > 0.0 { ((px * dx + py * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
+                let (ex, ey) = (px - f * dx, py - f * dy);
+                let d2 = ex * ex + ey * ey;
+                let c = if d2 < far { ((r + 0.5 - d2.sqrt()).min(top)) as f32 } else { 0.0 };
+                if c > 0.0 {
+                    let i = y as usize * self.im.w + x as usize;
+                    if self.cov[i] == 0.0 {
+                        self.hit.push(i);
+                    }
+                    self.cov[i] = self.cov[i].max(c);
+                }
+                x += 1.0;
+            }
+            y += 1.0;
+        }
+    }
+
+    fn flush(&mut self, c: Rgb) {
+        for &i in &self.hit {
+            let (k, p) = (self.cov[i], &mut self.im.px[i]);
+            for j in 0..3 {
+                p[j] = (p[j] as f32 + (c[j] as f32 - p[j] as f32) * k).round() as u8;
+            }
+            self.cov[i] = 0.0;
+        }
+        self.hit.clear();
     }
 }
 
-pub fn draw(a: &Anim, t: f64, s: f64, p: &mut impl Plot) {
+impl Plot for Aa {
+    fn tiny(&self) -> f64 {
+        2.0 * self.lw
+    }
+
+    fn dot(&mut self, x: f64, y: f64, c: Rgb) {
+        self.seg((x, y), (x, y), self.lw / 2.0);
+        self.flush(c);
+    }
+
+    fn line(&mut self, a: Pt, b: Pt, c: Rgb) {
+        self.path(&[a, b], false, c, 1.0);
+    }
+
+    fn fill(&mut self, loops: &[Vec<Pt>], c: Rgb) {
+        self.im.scan(loops, c);
+        // one soft pixel around the edge
+        for l in loops {
+            self.path(l, true, c, 1.0 / self.lw);
+        }
+    }
+
+    fn path(&mut self, v: &[Pt], closed: bool, c: Rgb, wd: f64) {
+        let r = self.lw * wd / 2.0;
+        for w in v.windows(2) {
+            self.seg(w[0], w[1], r);
+        }
+        if closed && v.len() > 2 {
+            self.seg(v[v.len() - 1], v[0], r);
+        }
+        if v.len() == 1 {
+            self.seg(v[0], v[0], r);
+        }
+        self.flush(c);
+    }
+}
+
+pub fn still(a: &Anim, f: &Frame, s: f64, p: &mut impl Plot) {
     let sc = |q: &Pt| (q.0 * s, q.1 * s);
-    let f = a.frame(t);
     for &r in &f.fills {
         let ls: Vec<Vec<Pt>> = a.loops(r).iter().map(|l| l.iter().map(sc).collect()).collect();
         p.fill(&ls, a.col[r]);
     }
     for &i in &f.outlines {
-        poly(p, a.tr[i].pts.iter().map(sc), true);
+        let v: Vec<Pt> = a.tr[i].pts.iter().map(sc).collect();
+        p.path(&v, true, a.ink(i), 1.0);
     }
+}
+
+pub fn moving(a: &Anim, f: &Frame, s: f64, p: &mut impl Plot) {
+    let sc = |q: &Pt| (q.0 * s, q.1 * s);
     for &(i, ph) in &f.active {
         let tr = &a.tr[i];
         let ch = chain(&tr.terms, ph);
         for j in 1..ch.len() {
             let r = tr.terms[j].c.abs() * s;
-            if r > 1.0 {
-                p.circle(sc(&ch[j - 1]), r, CIRC);
+            if r > p.tiny() {
+                p.circle(sc(&ch[j - 1]), r, a.th.circ, 0.6);
             }
-            p.line(sc(&ch[j - 1]), sc(&ch[j]), ARM);
         }
+        let arm: Vec<Pt> = ch.iter().map(sc).collect();
+        p.path(&arm, false, a.th.arm, 0.7);
         let n = (ph * tr.pts.len() as f64) as usize;
-        poly(p, tr.pts[..n].iter().chain(ch.last()).map(sc), false);
+        let v: Vec<Pt> = tr.pts[..n].iter().chain(ch.last()).map(sc).collect();
+        p.path(&v, false, a.ink(i), 1.0);
+    }
+}
+
+pub fn draw(a: &Anim, t: f64, s: f64, p: &mut impl Plot) {
+    let f = a.frame(t);
+    still(a, &f, s, p);
+    moving(a, &f, s, p);
+}
+
+pub struct Cache {
+    ord: Vec<usize>,
+    n: Option<usize>,
+    base: Aa,
+}
+
+impl Cache {
+    pub fn new(w: usize, h: usize, bg: Rgb, lw: f64) -> Cache {
+        Cache { ord: vec![], n: None, base: Aa::new(w, h, bg, lw) }
+    }
+
+    pub fn render(&mut self, a: &Anim, t: f64, s: f64, out: &mut Aa) {
+        if self.ord.len() != a.tr.len() {
+            self.ord = (0..a.tr.len()).collect();
+            self.ord.sort_by(|&i, &j| a.tr[i].end().total_cmp(&a.tr[j].end()));
+            self.n = None;
+        }
+        let f = a.frame(t);
+        let m = self.ord.partition_point(|&i| a.tr[i].end() <= t);
+        match self.n {
+            Some(n) if n == m => {}
+            Some(n) if a.keep && n < m => {
+                for &i in &self.ord[n..m] {
+                    let v: Vec<Pt> = a.tr[i].pts.iter().map(|q| (q.0 * s, q.1 * s)).collect();
+                    self.base.path(&v, true, a.ink(i), 1.0);
+                }
+            }
+            _ => {
+                self.base.im.px.fill(a.th.bg);
+                still(a, &f, s, &mut self.base);
+            }
+        }
+        self.n = Some(m);
+        out.im.px.copy_from_slice(&self.base.im.px);
+        moving(a, &f, s, out);
     }
 }
 
@@ -164,12 +320,36 @@ mod tests {
             .collect();
         let q = Quant { w: 100, h: 100, pal: vec![[200, 0, 0]], lab: vec![] };
         let a = build(&q, &[Region { color: 0, area: 0, loops: vec![l] }], 16, 1);
-        let mut im = Img::new(100, 100, BG);
+        let mut im = Img::new(100, 100, DARK.bg);
         draw(&a, 0.5, 1.0, &mut im);
-        assert!(count(&im, PEN) > 20 && count(&im, ARM) > 0);
-        let mut im = Img::new(100, 100, BG);
-        draw(&a, 1.0, 1.0, &mut im);
+        assert!(count(&im, DARK.pen) > 20 && count(&im, DARK.arm) > 0);
+        let mut im = Img::new(100, 100, DARK.bg);
+        draw(&a, a.len, 1.0, &mut im);
         assert!(count(&im, [200, 0, 0]) > 1000);
-        assert_eq!(count(&im, PEN), 0);
+        assert_eq!(count(&im, DARK.pen), 0);
+    }
+
+    #[test]
+    fn cache_matches_full_draw() {
+        let l: Vec<Pt> = (0..64)
+            .map(|i| {
+                let a = i as f64 / 64.0 * std::f64::consts::TAU;
+                (50.0 + 20.0 * a.cos(), 50.0 + 20.0 * a.sin())
+            })
+            .collect();
+        let q = Quant { w: 100, h: 100, pal: vec![[200, 0, 0], [0, 0, 200]], lab: vec![] };
+        let regs: Vec<Region> = (0..4).map(|c| Region { color: c % 2, area: 1, loops: vec![l.iter().map(|p| (p.0 + c as f64, p.1)).collect()] }).collect();
+        let mut a = build(&q, &regs, 16, 1);
+        a.keep = true;
+        a.th = NIGHT;
+        let mut c = Cache::new(100, 100, NIGHT.bg, 1.0);
+        let mut out = Aa::new(100, 100, NIGHT.bg, 1.0);
+        for t in [0.5, 1.5, 3.0] {
+            c.render(&a, t, 1.0, &mut out);
+        }
+        let mut full = Aa::new(100, 100, NIGHT.bg, 1.0);
+        draw(&a, 3.0, 1.0, &mut full);
+        let d: Vec<_> = (0..10000).filter(|&i| out.im.px[i] != full.im.px[i]).map(|i| (i % 100, i / 100, out.im.px[i], full.im.px[i])).collect();
+        assert!(d.is_empty(), "{} {:?}", d.len(), &d[..d.len().min(5)]);
     }
 }

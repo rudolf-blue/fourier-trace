@@ -1,6 +1,6 @@
 use crate::anim::Anim;
 use crate::gif::Gif;
-use crate::raster::{draw, Img, ARM, BG, CIRC, PEN};
+use crate::raster::{Aa, Cache, Img};
 use crate::Rgb;
 use std::collections::HashMap;
 use std::io::{self, Write};
@@ -18,33 +18,61 @@ pub fn dims(w: usize, h: usize, size: usize) -> (usize, usize, f64) {
     (ev(w), ev(h), s)
 }
 
+// stroke width that reads the same at any size
+pub fn lw(w: usize, h: usize) -> f64 {
+    (w.max(h) as f64 / 640.0).max(1.0)
+}
+
 fn frames(a: &Anim, o: &Opts, mut f: impl FnMut(&Img, bool) -> io::Result<()>) -> io::Result<()> {
     let (w, h, s) = dims(a.w, a.h, o.size);
     let per = o.sec * o.fps as f64;
-    let n = (a.len as f64 * per).ceil() as usize;
-    let mut im = Img::new(w, h, BG);
+    let n = (a.len * per).ceil() as usize;
+    let mut c = Cache::new(w, h, a.th.bg, lw(w, h));
+    let mut im = Aa::new(w, h, a.th.bg, lw(w, h));
     for i in 0..=n {
-        im.px.fill(BG);
-        draw(a, (i as f64 / per).min(a.len as f64), s, &mut im);
-        f(&im, i == n)?;
+        c.render(a, (i as f64 / per).min(a.len), s, &mut im);
+        f(&im.im, i == n)?;
         eprint!("\rframe {}/{}", i + 1, n + 1);
     }
     eprintln!();
     Ok(())
 }
 
-pub fn gif(a: &Anim, o: &Opts, out: impl Write) -> io::Result<()> {
-    let (w, h, _) = dims(a.w, a.h, o.size);
-    let mut pal = vec![BG, CIRC, ARM, PEN];
+fn palette(a: &Anim) -> Vec<Rgb> {
+    let th = a.th;
+    let mut pal = vec![th.bg, th.circ, th.arm, th.pen];
     for c in &a.col {
         if !pal.contains(c) {
             pal.push(*c);
         }
     }
-    let idx: HashMap<Rgb, u8> = pal.iter().enumerate().map(|(i, &c)| (c, i as u8)).collect();
+    let base = pal.clone();
+    for k in 1..8 {
+        for c in &base[1..] {
+            let m = [0, 1, 2].map(|j| (th.bg[j] as f64 + (c[j] as f64 - th.bg[j] as f64) * k as f64 / 8.0).round() as u8);
+            if pal.len() < 256 && !pal.contains(&m) {
+                pal.push(m);
+            }
+        }
+    }
+    pal
+}
+
+fn nearest(pal: &[Rgb], c: Rgb) -> u8 {
+    let d = |p: &Rgb| (0..3).map(|j| (p[j] as i32 - c[j] as i32).pow(2)).sum::<i32>();
+    (0..pal.len()).min_by_key(|&i| d(&pal[i])).unwrap() as u8
+}
+
+pub fn gif(a: &Anim, o: &Opts, out: impl Write) -> io::Result<()> {
+    let (w, h, _) = dims(a.w, a.h, o.size);
+    let pal = palette(a);
+    let mut idx: HashMap<Rgb, u8> = HashMap::new();
     let mut g = Gif::new(out, w as u16, h as u16, &pal)?;
     let d = (100 / o.fps).max(2) as u16;
-    frames(a, o, |im, last| g.frame(&im.px.iter().map(|c| idx[c]).collect::<Vec<_>>(), if last { 200 } else { d }))?;
+    frames(a, o, |im, last| {
+        let px: Vec<u8> = im.px.iter().map(|&c| *idx.entry(c).or_insert_with(|| nearest(&pal, c))).collect();
+        g.frame(&px, if last { 200 } else { d })
+    })?;
     g.finish()
 }
 
@@ -108,7 +136,7 @@ mod tests {
         let a = build(&q(), &[Region { color: 0, area: 1, loops: vec![l] }], 16, 8);
         let mut buf = vec![];
         gif(&a, &Opts { size: 64, fps: 10, sec: 0.5 }, &mut buf).unwrap();
-        assert_eq!(count_frames(&buf), 6);
+        assert_eq!(count_frames(&buf), (a.len * 5.0).ceil() as usize + 1);
     }
 
     #[test]

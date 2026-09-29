@@ -63,3 +63,18 @@ fn bad_input_exits_1() {
     assert_eq!(o.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&o.stderr).contains("use .html"));
 }
+
+#[test]
+fn line_art() {
+    let d = std::env::temp_dir().join("ft-e2e4");
+    std::fs::create_dir_all(&d).unwrap();
+    let png = d.join("disc.png");
+    disc(&png, false);
+    for ext in ["svg", "gif"] {
+        let out = d.join(format!("lines.{ext}"));
+        let st = bin().arg(&png).arg("--lines").arg("-o").arg(&out).args(["--sec", "0.2", "--fps", "10", "--size", "64"]).status().unwrap();
+        assert!(st.success(), "{ext}");
+    }
+    let svg = std::fs::read_to_string(d.join("lines.svg")).unwrap();
+    assert!(svg.contains("#ff9999"), "{}", &svg[..svg.len().min(400)]);
+}
