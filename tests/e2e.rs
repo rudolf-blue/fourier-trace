@@ -1,0 +1,59 @@
+use std::path::Path;
+use std::process::Command;
+
+fn bin() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_fourier-trace"))
+}
+
+fn disc(path: &Path, alpha: bool) {
+    image::RgbaImage::from_fn(64, 64, |x, y| {
+        let d = (x as f64 - 32.0).hypot(y as f64 - 32.0);
+        if d < 20.0 {
+            image::Rgba([220, 30, 30, 255])
+        } else if alpha {
+            image::Rgba([0, 0, 0, 0])
+        } else {
+            image::Rgba([255, 255, 255, 255])
+        }
+    })
+    .save(path)
+    .unwrap();
+}
+
+#[test]
+fn writes_all_formats() {
+    let d = std::env::temp_dir().join("ft-e2e");
+    std::fs::create_dir_all(&d).unwrap();
+    let png = d.join("disc.png");
+    disc(&png, true);
+    let mut exts = vec!["html", "svg", "gif"];
+    if Command::new("ffmpeg").arg("-version").output().is_ok() {
+        exts.push("mp4");
+    }
+    for ext in exts {
+        let out = d.join(format!("out.{ext}"));
+        let st = bin().arg(&png).arg("-o").arg(&out).args(["--sec", "0.2", "--fps", "10", "--size", "64"]).status().unwrap();
+        assert!(st.success(), "{ext}");
+        assert!(std::fs::metadata(&out).unwrap().len() > 100, "{ext}");
+    }
+    let svg = std::fs::read_to_string(d.join("out.svg")).unwrap();
+    assert!(svg.contains("#dc1e1e"), "disc region");
+    assert!(svg.contains("#ffffff"), "transparent bg became white");
+}
+
+#[test]
+fn opaque_input() {
+    let d = std::env::temp_dir().join("ft-e2e2");
+    std::fs::create_dir_all(&d).unwrap();
+    let png = d.join("disc.png");
+    disc(&png, false);
+    let out = d.join("out.svg");
+    assert!(bin().arg(&png).arg("-o").arg(&out).status().unwrap().success());
+}
+
+#[test]
+fn bad_input_exits_1() {
+    assert_eq!(bin().args(["/nonexistent.png", "-o", "x.svg"]).status().unwrap().code(), Some(1));
+    assert_eq!(bin().args(["a.png", "--bogus", "1"]).status().unwrap().code(), Some(1));
+    assert_eq!(bin().args(["a.png", "-o", "x.bmp"]).status().unwrap().code(), Some(1));
+}
