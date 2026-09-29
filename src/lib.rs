@@ -1,6 +1,7 @@
 pub mod anim;
 pub mod fft;
 pub mod gif;
+pub mod html;
 pub mod quant;
 pub mod raster;
 pub mod trace;

@@ -1,0 +1,128 @@
+use crate::anim::Anim;
+use crate::raster::BG;
+use crate::Rgb;
+use std::fmt::Write;
+
+fn hex(c: Rgb) -> String {
+    format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
+}
+
+pub fn svg(a: &Anim, hidden: bool) -> String {
+    let mut s = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {} {}"><rect width="100%" height="100%" fill="{}"/>"#,
+        a.w, a.h, hex(BG)
+    );
+    for r in 0..a.col.len() {
+        let mut d = String::new();
+        for l in a.loops(r) {
+            for (i, p) in l.iter().enumerate() {
+                write!(d, "{}{:.1} {:.1}", if i == 0 { "M" } else { "L" }, p.0, p.1).unwrap();
+            }
+            d.push('Z');
+        }
+        let hide = if hidden { r#" display="none""# } else { "" };
+        write!(s, r#"<path class="r" fill="{}" fill-rule="evenodd" d="{}"{}/>"#, hex(a.col[r]), d, hide).unwrap();
+    }
+    s + "</svg>"
+}
+
+pub fn page(a: &Anim, sec: f64) -> String {
+    let n = a.tr.first().map_or(0, |t| t.pts.len());
+    let lw = a.w.max(a.h) as f64 / 400.0;
+    let mut j = format!(r#"{{"len":{},"sec":{},"n":{},"lw":{:.2},"done":{:?},"tr":["#, a.len, sec, n, lw, a.done);
+    for (i, t) in a.tr.iter().enumerate() {
+        if i > 0 {
+            j.push(',');
+        }
+        write!(j, r#"{{"r":{},"s":{},"t":["#, t.reg, t.slot).unwrap();
+        for (k, x) in t.terms.iter().enumerate() {
+            write!(j, "{}[{},{:.3},{:.3}]", if k > 0 { "," } else { "" }, x.f, x.c.0, x.c.1).unwrap();
+        }
+        j.push_str("]}");
+    }
+    j.push_str("]}");
+    format!(
+        "<!doctype html><meta charset=utf-8><title>fourier-trace</title>\n<style>body{{margin:0;background:{}}}svg{{width:100vw;height:100vh;display:block}}</style>\n{}\n<script>\nconst D={};\n{}</script>\n",
+        hex(BG),
+        svg(a, true),
+        j,
+        JS
+    )
+}
+
+const JS: &str = r##"const svg = document.querySelector('svg'), regs = [...svg.querySelectorAll('.r')];
+const mk = (c, w) => {
+  const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  p.setAttribute('fill', 'none'); p.setAttribute('stroke', c); p.setAttribute('stroke-width', w);
+  svg.append(p); return p;
+};
+const circ = mk('#46465a', D.lw), arm = mk('#8c8ca0', D.lw), pen = mk('#fff', D.lw * 1.5);
+const chain = (ts, s) => {
+  let x = 0, y = 0;
+  return ts.map(([f, re, im]) => {
+    const a = 2 * Math.PI * f * s;
+    x += re * Math.cos(a) - im * Math.sin(a); y += re * Math.sin(a) + im * Math.cos(a);
+    return [x, y];
+  });
+};
+for (const tr of D.tr) tr.pts = Array.from({ length: D.n }, (_, i) => chain(tr.t, i / D.n).at(-1));
+const P = q => q[0].toFixed(1) + ' ' + q[1].toFixed(1), line = ps => 'M' + ps.map(P).join('L');
+let t0 = null;
+document.onclick = () => t0 = null;
+function step(now) {
+  if (t0 === null) t0 = now;
+  const t = Math.min((now - t0) / 1000 / D.sec, D.len), b = Math.floor(t), ph = t - b;
+  let c = '', a = '', p = '';
+  regs.forEach((el, r) => el.setAttribute('display', D.done[r] < b ? 'inline' : 'none'));
+  for (const tr of D.tr) {
+    if (tr.s === b) {
+      const ch = chain(tr.t, ph);
+      for (let j = 1; j < ch.length; j++) {
+        const [x, y] = ch[j - 1], r = Math.hypot(tr.t[j][1], tr.t[j][2]);
+        if (r > D.lw) c += `M${x - r} ${y}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0`;
+        a += 'M' + P(ch[j - 1]) + 'L' + P(ch[j]);
+      }
+      p += line(tr.pts.slice(0, Math.floor(ph * D.n)).concat([ch.at(-1)]));
+    } else if (tr.s < b && D.done[tr.r] >= b) p += line(tr.pts) + 'Z';
+  }
+  circ.setAttribute('d', c); arm.setAttribute('d', a); pen.setAttribute('d', p);
+  requestAnimationFrame(step);
+}
+requestAnimationFrame(step);
+"##;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::anim::build;
+    use crate::quant::Quant;
+    use crate::trace::Region;
+
+    fn anim() -> Anim {
+        let l: Vec<_> = (0..64)
+            .map(|i| {
+                let a = i as f64 / 64.0 * std::f64::consts::TAU;
+                (50.0 + 20.0 * a.cos(), 50.0 + 20.0 * a.sin())
+            })
+            .collect();
+        let q = Quant { w: 100, h: 100, pal: vec![[200, 0, 0], [0, 0, 200]], lab: vec![] };
+        let regs = [Region { color: 0, area: 2, loops: vec![l.clone()] }, Region { color: 1, area: 1, loops: vec![l] }];
+        build(&q, &regs, 16, 8)
+    }
+
+    #[test]
+    fn page_has_regions() {
+        let s = page(&anim(), 3.0);
+        assert_eq!(s.matches(r#"class="r""#).count(), 2);
+        assert_eq!(s.matches(r#"display="none""#).count(), 2);
+        assert!(s.contains(r#""len":1"#) && s.contains("requestAnimationFrame"));
+    }
+
+    #[test]
+    fn static_svg() {
+        let s = svg(&anim(), false);
+        assert!(s.starts_with("<svg") && s.ends_with("</svg>"));
+        assert!(s.contains("#c80000") && s.contains("#0000c8"));
+        assert!(!s.contains("display"));
+    }
+}
