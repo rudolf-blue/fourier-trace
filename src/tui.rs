@@ -43,8 +43,8 @@ impl Plot for Canvas {
         self.fg[i] = c;
     }
 
-    fn cover(&mut self, a: &Anim, on: &[bool], v: Tf) {
-        self.bg.cover_at(a, on, v, (2.0, 4.0), (self.ox, self.oy));
+    fn cover(&mut self, a: &Anim, r: usize, v: Tf) {
+        self.bg.cover_at(a, r, v, (2.0, 4.0), (self.ox, self.oy));
     }
 
     fn fill(&mut self, loops: &[Vec<Pt>], c: Rgb) {

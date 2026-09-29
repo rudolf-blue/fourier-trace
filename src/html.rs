@@ -20,10 +20,16 @@ fn b64(d: &[u8]) -> String {
 }
 
 fn under(a: &Anim) -> Option<String> {
-    if a.keep || a.own.is_empty() {
+    if a.keep || a.px.is_empty() {
         return None;
     }
-    let px: Vec<u8> = a.own.iter().flat_map(|&r| a.col.get(r as usize).copied().unwrap_or(a.th.bg)).collect();
+    let mut px = vec![a.th.bg; a.w * a.h];
+    for (r, ps) in a.px.iter().enumerate() {
+        for &i in ps {
+            px[i as usize] = a.col[r];
+        }
+    }
+    let px = px.concat();
     let mut png = vec![];
     image::codecs::png::PngEncoder::new(&mut png).write_image(&px, a.w as u32, a.h as u32, image::ExtendedColorType::Rgb8).ok()?;
     Some(b64(&png))

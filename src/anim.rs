@@ -28,7 +28,7 @@ pub struct Anim {
     pub len: f64,
     pub th: Theme,
     pub keep: bool,
-    pub own: Vec<u32>,
+    pub px: Vec<Vec<u32>>,
 }
 
 #[derive(Default)]
@@ -43,7 +43,7 @@ fn lay(w: usize, h: usize, col: Vec<Rgb>, items: Vec<(usize, &[Pt], f64)>, k: us
     let mut ps = len.clone();
     ps.sort_by(f64::total_cmp);
     let mid = ps.get(ps.len() / 2).copied().unwrap_or(1.0).max(1e-9);
-    let mut a = Anim { w, h, done: vec![0.0; col.len()], col, tr: vec![], len: 0.0, th: DARK, keep: false, own: vec![] };
+    let mut a = Anim { w, h, done: vec![0.0; col.len()], col, tr: vec![], len: 0.0, th: DARK, keep: false, px: vec![] };
     let mut free = vec![0.0f64; par];
     for (i, (r, l, span)) in items.into_iter().enumerate() {
         let terms = terms(l, k);
@@ -64,12 +64,7 @@ pub fn build(q: &Quant, regs: &[Region], k: usize, par: usize) -> Anim {
     let items = regs.iter().enumerate().flat_map(|(r, g)| g.loops.iter().map(move |l| (r, l.as_slice(), 1.0))).collect();
     let mut a = lay(q.w, q.h, regs.iter().map(|g| q.pal[g.color as usize]).collect(), items, k, par);
     if regs.iter().any(|g| !g.px.is_empty()) {
-        a.own = vec![u32::MAX; q.w * q.h];
-        for (r, g) in regs.iter().enumerate() {
-            for &i in &g.px {
-                a.own[i as usize] = r as u32;
-            }
-        }
+        a.px = regs.iter().map(|g| g.px.clone()).collect();
     }
     a
 }
@@ -101,6 +96,7 @@ impl Anim {
             }
         }
         f.outlines.sort_by(|&i, &j| self.tr[i].end().total_cmp(&self.tr[j].end()));
+        f.fills.sort_by(|&i, &j| self.done[i].total_cmp(&self.done[j]));
         f
     }
 

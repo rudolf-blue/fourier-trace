@@ -40,7 +40,7 @@ pub trait Plot {
 
     fn glow(&mut self, _v: &[Pt], _closed: bool, _c: Rgb) {}
 
-    fn cover(&mut self, _a: &Anim, _on: &[bool], _v: Tf) {}
+    fn cover(&mut self, _a: &Anim, _r: usize, _v: Tf) {}
 
     fn circle(&mut self, o: Pt, r: f64, c: Rgb, wd: f64) {
         let n = (r * 1.5).clamp(8.0, 200.0) as usize;
@@ -93,23 +93,17 @@ impl Img {
 }
 
 impl Img {
-    pub fn cover_at(&mut self, a: &Anim, on: &[bool], v: Tf, cell: Pt, off: Pt) {
-        if a.own.is_empty() {
-            return;
-        }
-        for y in 0..self.h {
-            let sy = ((y as f64 + 0.5) * cell.1 - off.1 + v[2]) / v[0];
-            if sy < 0.0 || sy >= a.h as f64 {
-                continue;
-            }
-            let row = sy as usize * a.w;
-            for x in 0..self.w {
-                let sx = ((x as f64 + 0.5) * cell.0 - off.0 + v[1]) / v[0];
-                if sx >= 0.0 && sx < a.w as f64 {
-                    let r = a.own[row + sx as usize] as usize;
-                    if r < on.len() && on[r] {
-                        self.px[y * self.w + x] = a.col[r];
-                    }
+    pub fn cover_at(&mut self, a: &Anim, r: usize, v: Tf, cell: Pt, off: Pt) {
+        let Some(ps) = a.px.get(r) else { return };
+        let span = |s: f64, c: f64, o: f64, vo: f64, n: usize| {
+            let e = |s: f64| (((s * v[0] - vo + o) / c - 0.5).ceil().max(0.0) as usize).min(n);
+            e(s)..e(s + 1.0)
+        };
+        for &i in ps {
+            let (sx, sy) = ((i as usize % a.w) as f64, (i as usize / a.w) as f64);
+            for y in span(sy, cell.1, off.1, v[2], self.h) {
+                for x in span(sx, cell.0, off.0, v[1], self.w) {
+                    self.px[y * self.w + x] = a.col[r];
                 }
             }
         }
@@ -117,8 +111,8 @@ impl Img {
 }
 
 impl Plot for Img {
-    fn cover(&mut self, a: &Anim, on: &[bool], v: Tf) {
-        self.cover_at(a, on, v, (1.0, 1.0), (0.0, 0.0));
+    fn cover(&mut self, a: &Anim, r: usize, v: Tf) {
+        self.cover_at(a, r, v, (1.0, 1.0), (0.0, 0.0));
     }
 
     fn dot(&mut self, x: f64, y: f64, c: Rgb) {
@@ -197,8 +191,8 @@ impl Aa {
 }
 
 impl Plot for Aa {
-    fn cover(&mut self, a: &Anim, on: &[bool], v: Tf) {
-        self.im.cover(a, on, v);
+    fn cover(&mut self, a: &Anim, r: usize, v: Tf) {
+        self.im.cover(a, r, v);
     }
 
     fn tiny(&self) -> f64 {
@@ -253,21 +247,20 @@ fn at(v: Tf, q: &Pt) -> Pt {
 }
 
 pub fn still(a: &Anim, f: &Frame, v: Tf, p: &mut impl Plot) {
-    let sc = |q: &Pt| at(v, q);
-    if !f.fills.is_empty() {
-        let mut on = vec![false; a.col.len()];
-        for &r in &f.fills {
-            on[r] = true;
+    if a.keep {
+        for &i in &f.outlines {
+            done(a, i, v, p);
         }
-        p.cover(a, &on, v);
     }
     for &r in &f.fills {
-        let ls: Vec<Vec<Pt>> = a.loops(r).iter().map(|l| l.iter().map(sc).collect()).collect();
-        p.fill(&ls, a.col[r]);
+        paint(a, r, v, p);
     }
-    for &i in &f.outlines {
-        done(a, i, v, p);
-    }
+}
+
+fn paint(a: &Anim, r: usize, v: Tf, p: &mut impl Plot) {
+    p.cover(a, r, v);
+    let ls: Vec<Vec<Pt>> = a.loops(r).iter().map(|l| l.iter().map(|q| at(v, q)).collect()).collect();
+    p.fill(&ls, a.col[r]);
 }
 
 fn done(a: &Anim, i: usize, v: Tf, p: &mut impl Plot) {
@@ -280,6 +273,11 @@ fn done(a: &Anim, i: usize, v: Tf, p: &mut impl Plot) {
 
 pub fn moving(a: &Anim, f: &Frame, v: Tf, p: &mut impl Plot) {
     let sc = |q: &Pt| at(v, q);
+    if !a.keep {
+        for &i in &f.outlines {
+            done(a, i, v, p);
+        }
+    }
     for &(i, ph) in &f.active {
         let tr = &a.tr[i];
         let ch = chain(&tr.terms, ph * tr.span);
@@ -316,29 +314,34 @@ impl Cache {
     }
 
     pub fn render(&mut self, a: &Anim, t: f64, v: Tf, out: &mut Aa) {
-        if self.ord.len() != a.tr.len() || self.v != v {
+        let end = |i: usize| if a.keep { a.tr[i].end() } else { a.done[i] };
+        let n = if a.keep { a.tr.len() } else { a.done.len() };
+        if self.ord.len() != n || self.v != v {
             self.v = v;
-            self.ord = (0..a.tr.len()).collect();
-            self.ord.sort_by(|&i, &j| a.tr[i].end().total_cmp(&a.tr[j].end()));
+            self.ord = (0..n).collect();
+            self.ord.sort_by(|&i, &j| end(i).total_cmp(&end(j)));
             self.n = None;
         }
-        let f = a.frame(t);
-        let m = self.ord.partition_point(|&i| a.tr[i].end() <= t);
+        let m = self.ord.partition_point(|&i| end(i) <= t);
         match self.n {
             Some(n) if n == m => {}
-            Some(n) if a.keep && n < m => {
+            Some(n) if n < m => {
                 for &i in &self.ord[n..m] {
-                    done(a, i, v, &mut self.base);
+                    if a.keep {
+                        done(a, i, v, &mut self.base);
+                    } else {
+                        paint(a, i, v, &mut self.base);
+                    }
                 }
             }
             _ => {
                 self.base.im.px.fill(a.th.bg);
-                still(a, &f, v, &mut self.base);
+                still(a, &a.frame(t), v, &mut self.base);
             }
         }
         self.n = Some(m);
         out.im.px.copy_from_slice(&self.base.im.px);
-        moving(a, &f, v, out);
+        moving(a, &a.frame(t), v, out);
     }
 }
 
@@ -406,18 +409,24 @@ mod tests {
             })
             .collect();
         let q = Quant { w: 100, h: 100, pal: vec![[200, 0, 0], [0, 0, 200]], lab: vec![] };
-        let regs: Vec<Region> = (0..4).map(|c| Region { px: vec![], color: c % 2, area: 1, loops: vec![l.iter().map(|p| (p.0 + c as f64, p.1)).collect()] }).collect();
+        let regs: Vec<Region> = (0..4)
+            .map(|c| Region { px: (c * 2500..(c + 1) * 2500).map(|i| i as u32).collect(), color: c as u8 % 2, area: 1, loops: vec![l.iter().map(|p| (p.0 + c as f64, p.1)).collect()] })
+            .collect();
         let mut a = build(&q, &regs, 16, 1);
-        a.keep = true;
         a.th = NIGHT;
-        let mut c = Cache::new(100, 100, NIGHT.bg, 1.0);
-        let mut out = Aa::new(100, 100, NIGHT.bg, 1.0);
-        for t in [0.5, 1.5, 3.0] {
-            c.render(&a, t, [1.0, 0.0, 0.0], &mut out);
+        for keep in [true, false] {
+            a.keep = keep;
+            let mut c = Cache::new(100, 100, NIGHT.bg, 1.0);
+            let mut out = Aa::new(100, 100, NIGHT.bg, 1.0);
+            for t in [0.5, 1.5, 3.0, a.len] {
+                c.render(&a, t, [1.0, 0.0, 0.0], &mut out);
+            }
+            let mut full = Aa::new(100, 100, NIGHT.bg, 1.0);
+            draw(&a, a.len, [1.0, 0.0, 0.0], &mut full);
+            assert!(out.im.px == full.im.px, "keep {keep}");
+            if !keep {
+                assert!(!full.im.px.contains(&NIGHT.bg), "every pixel covered");
+            }
         }
-        let mut full = Aa::new(100, 100, NIGHT.bg, 1.0);
-        draw(&a, 3.0, [1.0, 0.0, 0.0], &mut full);
-        let d: Vec<_> = (0..10000).filter(|&i| out.im.px[i] != full.im.px[i]).map(|i| (i % 100, i / 100, out.im.px[i], full.im.px[i])).collect();
-        assert!(d.is_empty(), "{} {:?}", d.len(), &d[..d.len().min(5)]);
     }
 }
