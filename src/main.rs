@@ -22,7 +22,7 @@ struct Args {
     sec: f64,
 }
 
-const USAGE: &str = "usage: fourier-trace IMAGE [-o out.html|.svg|.gif|.mp4] [--window|--tui] [--lines]
+const USAGE: &str = "usage: fourier-trace IMAGE|SVG|VIDEO [-o out.html|.svg|.gif|.mp4] [--window|--tui] [--lines]
   --colors N (8)   --min-area A (32)  --circles K (64)  --par P (8)
   --pts M (256)    --max PX (600)     --size PX (480)   --fps F (25)  --sec S (3)
   --lines: line art from the image's edges; --blur S (2) --edges F (0.25)
@@ -148,7 +148,9 @@ fn clip(a: &Args) -> Result<(), String> {
     let mut n = 0;
     while std::io::Read::read_exact(&mut rd, &mut px).is_ok() {
         let rgb: Vec<Rgb> = px.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
-        let mut an = anim::strokes(w, h, &edges::strokes(&rgb, w, h, a.blur, a.edges, a.min_area, a.pts), a.circles, 1);
+        let (w, h, mut sh) = trace::parse(&edges::vectorize(&rgb, w, h, a.blur, a.edges, a.min_area))?;
+        trace::smooth(&mut sh, w, h);
+        let mut an = anim::build(w, h, &sh, a.circles, 1, a.pts);
         an.th = th;
         im.im.px.fill(th.bg);
         raster::still(&an, &an.frame(an.len), [s, 0.0, 0.0], &mut im);
@@ -181,27 +183,22 @@ fn run(a: &Args) -> Result<(), String> {
     if is_clip(&a.input) {
         return clip(a);
     }
-    let (px, w, h) = load(&a.input)?;
-    let (px, w, h) = quant::shrink(&px, w, h, a.max);
-    let (q, regs, st) = if a.lines {
-        let st = edges::strokes(&px, w, h, a.blur, a.edges, a.min_area, a.pts);
-        eprintln!("{} strokes", st.len());
-        (quant::Quant { w, h, pal: vec![], lab: vec![] }, vec![], st)
+    let doc = if a.input.to_lowercase().ends_with(".svg") {
+        std::fs::read_to_string(&a.input).map_err(|e| format!("{}: {e}", a.input))?
     } else {
-        let q = quant::quantize(&px, w, h, a.colors, a.min_area);
-        let regs = trace::regions(&q, a.pts);
-        eprintln!("{} regions, {} loops", regs.len(), regs.iter().map(|r| r.loops.len()).sum::<usize>());
-        (q, regs, vec![])
+        let (px, w, h) = load(&a.input)?;
+        let (px, w, h) = quant::shrink(&px, w, h, a.max);
+        if a.lines { edges::vectorize(&px, w, h, a.blur, a.edges, a.min_area) } else { trace::vectorize(&quant::quantize(&px, w, h, a.colors, a.min_area)) }
     };
-    let par = if a.lines && !a.set.iter().any(|s| s == "--par") { st.len().div_ceil(15).max(8) } else { a.par };
+    let (w, h, mut shapes) = trace::parse(&doc)?;
+    trace::smooth(&mut shapes, w, h);
+    eprintln!("{} shapes, {} paths", shapes.len(), shapes.iter().map(|s| s.paths.len()).sum::<usize>());
+    let lines = shapes.iter().any(|s| !s.fill);
+    let par = if lines && !a.set.iter().any(|s| s == "--par") { shapes.len().div_ceil(15).max(8) } else { a.par };
     let mk = |k: usize| {
-        if a.lines {
-            let mut an = anim::strokes(w, h, &st, k, par);
-            an.th = raster::NIGHT;
-            an
-        } else {
-            anim::build(&q, &regs, k, par)
-        }
+        let mut an = anim::build(w, h, &shapes, k, par, a.pts);
+        an.th = if lines { raster::NIGHT } else { raster::DARK };
+        an
     };
     let an = mk(a.circles);
     let vo = video::Opts { size: a.size, fps: a.fps, sec: a.sec };

@@ -171,8 +171,7 @@ pub fn mp4(a: &Anim, o: &Opts, path: &str) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::anim::build;
-    use crate::quant::Quant;
-    use crate::trace::Region;
+    use crate::trace::Shape;
 
     fn count_frames(buf: &[u8]) -> usize {
         let mut d = ::gif::DecodeOptions::new().read_info(buf).unwrap();
@@ -181,10 +180,6 @@ mod tests {
             n += 1;
         }
         n
-    }
-
-    fn q() -> Quant {
-        Quant { w: 100, h: 60, pal: vec![[200, 0, 0]], lab: vec![] }
     }
 
     #[test]
@@ -203,7 +198,7 @@ mod tests {
                 (50.0 + 20.0 * a.cos(), 30.0 + 20.0 * a.sin())
             })
             .collect();
-        let a = build(&q(), &[Region { shapes: vec![], color: 0, area: 1, loops: vec![l] }], 16, 8);
+        let a = build(100, 60, &[Shape { col: [200, 0, 0], fill: true, paths: vec![(l, true)] }], 16, 8, 256);
         let mut buf = vec![];
         gif(&a, &Opts { size: 64, fps: 10, sec: 0.5 }, &mut buf).unwrap();
         assert_eq!(count_frames(&buf), (a.len * 5.0).ceil() as usize + 1);
@@ -211,7 +206,7 @@ mod tests {
 
     #[test]
     fn empty_anim_gif() {
-        let a = build(&q(), &[], 16, 8);
+        let a = build(100, 60, &[], 16, 8, 256);
         let mut buf = vec![];
         gif(&a, &Opts { size: 64, fps: 10, sec: 0.5 }, &mut buf).unwrap();
         assert_eq!(count_frames(&buf), 1);

@@ -1,6 +1,6 @@
 use crate::quant::oklab;
-use crate::trace::{chaikin, perim, resample};
-use crate::{Pt, Rgb};
+use crate::trace::{svg, Shape};
+use crate::Rgb;
 
 pub fn mask(px: &[Rgb], w: usize, h: usize, sigma: f64, frac: f64) -> Vec<bool> {
     let g = blur(&px.iter().map(|&p| oklab(p)[0]).collect::<Vec<_>>(), w, h, sigma);
@@ -207,12 +207,13 @@ fn join(mut cs: Vec<Vec<usize>>, w: usize, g: i64) -> Vec<(Vec<usize>, bool)> {
     }).collect()
 }
 
-pub fn strokes(px: &[Rgb], w: usize, h: usize, sigma: f64, frac: f64, min: usize, m: usize) -> Vec<(Vec<Pt>, f64, Rgb)> {
+pub fn vectorize(px: &[Rgb], w: usize, h: usize, sigma: f64, frac: f64, min: usize) -> String {
     let mk = mask(px, w, h, sigma, frac);
     let chroma: Vec<f32> = px.iter().map(|&p| oklab(p)[1].hypot(oklab(p)[2])).collect();
-    let mut out: Vec<_> = join(chains(&mk, w, h), w, 3)
+    let mut cs: Vec<_> = join(chains(&mk, w, h), w, 3).into_iter().filter(|(c, _)| c.len() >= min.max(3)).collect();
+    cs.sort_by_key(|(c, _)| std::cmp::Reverse(c.len()));
+    let shapes: Vec<Shape> = cs
         .into_iter()
-        .filter(|(c, _)| c.len() >= min.max(3))
         .map(|(c, closed)| {
             let mut s = [0.0; 3];
             for &i in &c {
@@ -221,20 +222,11 @@ pub fn strokes(px: &[Rgb], w: usize, h: usize, sigma: f64, frac: f64, min: usize
                     s[j] += p[j] as f64 / c.len() as f64;
                 }
             }
-            let mut l: Vec<Pt> = c.iter().map(|&i| ((i % w) as f64 + 0.5, (i / w) as f64 + 0.5)).collect();
-            if !closed {
-                let back: Vec<Pt> = l[1..l.len() - 1].iter().rev().copied().collect();
-                l.extend(back);
-            }
-            for _ in 0..3 {
-                l = chaikin(&l);
-            }
-            let n = ((perim(&l) / 2.0) as usize).next_power_of_two().clamp(32, m);
-            (resample(&l, n), if closed { 1.0 } else { 0.5 }, ink(s))
+            let l = c.iter().map(|&i| ((i % w) as f64 + 0.5, (i / w) as f64 + 0.5)).collect();
+            Shape { col: ink(s), fill: false, paths: vec![(l, closed)] }
         })
         .collect();
-    out.sort_by(|a, b| (b.0.len() as f64 * b.1).total_cmp(&(a.0.len() as f64 * a.1)));
-    out
+    svg(w, h, None, &shapes, "", 1.0)
 }
 
 #[cfg(test)]
@@ -271,9 +263,9 @@ mod tests {
 
     #[test]
     fn square_is_one_closed_stroke() {
-        let s = strokes(&square(), 40, 40, 1.0, 0.5, 4, 256);
+        let (_, _, s) = crate::trace::parse(&vectorize(&square(), 40, 40, 1.0, 0.5, 4)).unwrap();
         assert_eq!(s.len(), 1);
-        assert_eq!(s[0].1, 1.0);
+        assert!(!s[0].fill && s[0].paths.len() == 1 && s[0].paths[0].1);
     }
 
     #[test]
@@ -289,6 +281,6 @@ mod tests {
 
     #[test]
     fn short_strokes_dropped() {
-        assert!(strokes(&square(), 40, 40, 1.0, 0.5, 1000, 256).is_empty());
+        assert!(!vectorize(&square(), 40, 40, 1.0, 0.5, 1000).contains("<path"));
     }
 }

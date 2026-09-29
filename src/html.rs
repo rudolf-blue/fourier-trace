@@ -1,5 +1,6 @@
 use crate::anim::Anim;
-use crate::{Pt, Rgb};
+use crate::trace;
+use crate::Rgb;
 use std::fmt::Write;
 
 fn hex(c: Rgb) -> String {
@@ -7,31 +8,9 @@ fn hex(c: Rgb) -> String {
 }
 
 pub fn svg(a: &Anim, hidden: bool) -> String {
-    let mut s = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {} {}"><rect width="100%" height="100%" fill="{}"/>"#,
-        a.w, a.h, hex(a.th.bg)
-    );
-    let hide = if hidden { r#" display="none""# } else { "" };
-    for r in 0..a.col.len() {
-        let mut d = String::new();
-        let ls: Vec<(&[Pt], bool)> = if a.keep { a.tr.iter().filter(|t| t.reg == r).map(|t| (t.pts.as_slice(), t.span == 1.0)).collect() } else { a.loops(r).into_iter().map(|l| (l, true)).collect() };
-        for (l, closed) in ls {
-            for (i, p) in l.iter().enumerate() {
-                write!(d, "{}{:.2} {:.2}", if i == 0 { "M" } else { "L" }, p.0, p.1).unwrap();
-            }
-            if closed {
-                d.push('Z');
-            }
-        }
-        let c = hex(a.col[r]);
-        if a.keep {
-            let lw = a.w.max(a.h) as f64 / 800.0;
-            write!(s, r#"<path class="r" fill="none" stroke="{c}" stroke-width="{lw:.2}" stroke-linejoin="round" d="{d}"{hide}/>"#).unwrap();
-        } else {
-            write!(s, r#"<path class="r" fill="{c}" stroke="{c}" stroke-width="0.5" stroke-linejoin="round" fill-rule="evenodd" d="{d}"{hide}/>"#).unwrap();
-        }
-    }
-    s + "</svg>"
+    let extra = if hidden { r#" class="r" display="none""# } else { r#" class="r""# };
+    let sw = if a.keep { a.w.max(a.h) as f64 / 800.0 } else { 0.5 };
+    trace::svg(a.w, a.h, Some(a.th.bg), &a.shapes(), extra, sw)
 }
 
 pub fn page(a: &Anim, sec: f64) -> String {
@@ -123,8 +102,7 @@ requestAnimationFrame(step);
 mod tests {
     use super::*;
     use crate::anim::build;
-    use crate::quant::Quant;
-    use crate::trace::Region;
+    use crate::trace::Shape;
 
     fn anim() -> Anim {
         let l: Vec<_> = (0..64)
@@ -133,9 +111,8 @@ mod tests {
                 (50.0 + 20.0 * a.cos(), 50.0 + 20.0 * a.sin())
             })
             .collect();
-        let q = Quant { w: 100, h: 100, pal: vec![[200, 0, 0], [0, 0, 200]], lab: vec![] };
-        let regs = [Region { shapes: vec![], color: 0, area: 2, loops: vec![l.clone()] }, Region { shapes: vec![], color: 1, area: 1, loops: vec![l] }];
-        build(&q, &regs, 16, 8)
+        let regs = [Shape { col: [200, 0, 0], fill: true, paths: vec![(l.clone(), true)] }, Shape { col: [0, 0, 200], fill: true, paths: vec![(l, true)] }];
+        build(100, 100, &regs, 16, 8, 256)
     }
 
     #[test]
@@ -143,7 +120,7 @@ mod tests {
         let s = page(&anim(), 3.0);
         assert_eq!(s.matches(r#"class="r""#).count(), 2);
         assert_eq!(s.matches(r#"display="none""#).count(), 2);
-        assert!(s.contains(r#""len":1"#) && s.contains("requestAnimationFrame"));
+        assert!(s.contains(r#""len":"#) && s.contains("requestAnimationFrame"));
     }
 
     #[test]

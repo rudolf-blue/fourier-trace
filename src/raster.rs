@@ -327,7 +327,7 @@ mod tests {
     use super::*;
     use crate::anim::build;
     use crate::quant::Quant;
-    use crate::trace::Region;
+    use crate::trace::{parse, smooth, vectorize, Shape};
 
     fn count(im: &Img, c: Rgb) -> usize {
         im.px.iter().filter(|&&p| p == c).count()
@@ -366,8 +366,7 @@ mod tests {
                 (50.0 + 20.0 * a.cos(), 50.0 + 20.0 * a.sin())
             })
             .collect();
-        let q = Quant { w: 100, h: 100, pal: vec![[200, 0, 0]], lab: vec![] };
-        let a = build(&q, &[Region { shapes: vec![], color: 0, area: 0, loops: vec![l] }], 16, 1);
+        let a = build(100, 100, &[Shape { col: [200, 0, 0], fill: true, paths: vec![(l, true)] }], 16, 1, 256);
         let mut im = Img::new(100, 100, DARK.bg);
         draw(&a, 0.5, [1.0, 0.0, 0.0], &mut im);
         assert!(count(&im, DARK.pen) > 20 && count(&im, DARK.arm) > 0);
@@ -385,9 +384,8 @@ mod tests {
                 (50.0 + 20.0 * a.cos(), 50.0 + 20.0 * a.sin())
             })
             .collect();
-        let q = Quant { w: 100, h: 100, pal: vec![[200, 0, 0], [0, 0, 200]], lab: vec![] };
-        let regs: Vec<Region> = (0..4).map(|c| Region { shapes: vec![], color: c % 2, area: 1, loops: vec![l.iter().map(|p| (p.0 + c as f64, p.1)).collect()] }).collect();
-        let mut a = build(&q, &regs, 16, 1);
+        let regs: Vec<Shape> = (0..4).map(|c| Shape { col: [[200, 0, 0], [0, 0, 200]][c % 2], fill: true, paths: vec![(l.iter().map(|p| (p.0 + c as f64, p.1)).collect(), true)] }).collect();
+        let mut a = build(100, 100, &regs, 16, 1, 256);
         a.th = NIGHT;
         for keep in [true, false] {
             a.keep = keep;
@@ -412,7 +410,9 @@ mod tests {
             })
             .collect();
         let q = Quant { w: 40, h: 30, pal: vec![[10, 0, 0], [0, 10, 0], [0, 0, 10], [9, 9, 9]], lab };
-        let mut a = build(&q, &crate::trace::regions(&q, 64), 8, 4);
+        let (w, h, mut sh) = parse(&vectorize(&q)).unwrap();
+        smooth(&mut sh, w, h);
+        let mut a = build(w, h, &sh, 8, 4, 64);
         a.th.bg = [255, 0, 255];
         for s in [1.0, 2.3, 7.0] {
             let (w, h) = ((40.0 * s) as usize, (30.0 * s) as usize);

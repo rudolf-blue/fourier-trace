@@ -59,8 +59,7 @@ impl Player {
 mod tests {
     use super::*;
     use crate::anim::build;
-    use crate::quant::Quant;
-    use crate::trace::Region;
+    use crate::trace::Shape;
 
     fn mk(k: usize) -> Anim {
         let l = (0..64)
@@ -69,9 +68,8 @@ mod tests {
                 (50.0 + 20.0 * a.cos(), 50.0 + 20.0 * a.sin())
             })
             .collect::<Vec<_>>();
-        let q = Quant { w: 100, h: 100, pal: vec![[0; 3]], lab: vec![] };
-        let regs: Vec<_> = (0..3).map(|_| Region { shapes: vec![], color: 0, area: 1, loops: vec![l.clone()] }).collect();
-        build(&q, &regs, k, 1)
+        let regs: Vec<_> = (0..3).map(|_| Shape { col: [0; 3], fill: true, paths: vec![(l.clone(), true)] }).collect();
+        build(100, 100, &regs, k, 1, 256)
     }
 
     #[test]
