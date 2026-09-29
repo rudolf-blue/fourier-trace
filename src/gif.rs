@@ -1,5 +1,4 @@
 use crate::Rgb;
-use std::collections::HashMap;
 use std::io::{self, Write};
 
 pub struct Gif<W: Write> {
@@ -68,23 +67,24 @@ impl Bits {
 fn lzw(px: &[u8], min: u8) -> Vec<u8> {
     let clear = 1u16 << min;
     let mut b = Bits { out: vec![], acc: 0, n: 0 };
-    let mut dict: HashMap<(u16, u8), u16> = HashMap::new();
+    let mut dict = vec![0u16; 4096 * 256];
     let (mut size, mut next) = (min as u32 + 1, clear + 2);
     b.put(clear, size);
     let mut cur = px[0] as u16;
     for &p in &px[1..] {
-        if let Some(&c) = dict.get(&(cur, p)) {
+        let c = dict[cur as usize * 256 + p as usize];
+        if c != 0 {
             cur = c;
             continue;
         }
         b.put(cur, size);
         if next == 4096 {
             b.put(clear, size);
-            dict.clear();
+            dict.fill(0);
             size = min as u32 + 1;
             next = clear + 2;
         } else {
-            dict.insert((cur, p), next);
+            dict[cur as usize * 256 + p as usize] = next;
             if next == 1 << size {
                 size += 1;
             }
