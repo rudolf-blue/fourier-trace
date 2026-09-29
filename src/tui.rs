@@ -1,6 +1,6 @@
 use crate::anim::Anim;
 use crate::play::{Player, KEYS};
-use crate::raster::{draw, Img, Plot, Tf};
+use crate::raster::{draw, Img, Plot};
 use crate::{Pt, Rgb};
 use crossterm::cursor::{Hide, MoveTo, Show};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
@@ -41,10 +41,6 @@ impl Plot for Canvas {
         let i = y / 4 * self.cw + x / 2;
         self.dots[i] |= BITS[y % 4][x % 2];
         self.fg[i] = c;
-    }
-
-    fn cover(&mut self, a: &Anim, r: usize, v: Tf) {
-        self.bg.cover_at(a, r, v, (2.0, 4.0), (self.ox, self.oy));
     }
 
     fn fill(&mut self, loops: &[Vec<Pt>], c: Rgb) {

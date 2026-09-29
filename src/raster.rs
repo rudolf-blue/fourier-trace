@@ -40,8 +40,6 @@ pub trait Plot {
 
     fn glow(&mut self, _v: &[Pt], _closed: bool, _c: Rgb) {}
 
-    fn cover(&mut self, _a: &Anim, _r: usize, _v: Tf) {}
-
     fn circle(&mut self, o: Pt, r: f64, c: Rgb, wd: f64) {
         let n = (r * 1.5).clamp(8.0, 200.0) as usize;
         let v: Vec<Pt> = (0..n)
@@ -76,6 +74,8 @@ impl Img {
                 for i in 0..l.len() {
                     let (a, b) = (l[i], l[(i + 1) % l.len()]);
                     if (a.1 <= yc) != (b.1 <= yc) {
+                        // same x whichever way a shared edge is walked
+                        let (a, b) = if a.1 < b.1 { (a, b) } else { (b, a) };
                         xs.push(a.0 + (yc - a.1) / (b.1 - a.1) * (b.0 - a.0));
                     }
                 }
@@ -93,27 +93,9 @@ impl Img {
 }
 
 impl Img {
-    pub fn cover_at(&mut self, a: &Anim, r: usize, v: Tf, cell: Pt, off: Pt) {
-        let Some(ps) = a.px.get(r) else { return };
-        let span = |s: f64, c: f64, o: f64, vo: f64, n: usize| {
-            let e = |s: f64| (((s * v[0] - vo + o) / c - 0.5).ceil().max(0.0) as usize).min(n);
-            e(s)..e(s + 1.0)
-        };
-        for &i in ps {
-            let (sx, sy) = ((i as usize % a.w) as f64, (i as usize / a.w) as f64);
-            for y in span(sy, cell.1, off.1, v[2], self.h) {
-                for x in span(sx, cell.0, off.0, v[1], self.w) {
-                    self.px[y * self.w + x] = a.col[r];
-                }
-            }
-        }
-    }
 }
 
 impl Plot for Img {
-    fn cover(&mut self, a: &Anim, r: usize, v: Tf) {
-        self.cover_at(a, r, v, (1.0, 1.0), (0.0, 0.0));
-    }
 
     fn dot(&mut self, x: f64, y: f64, c: Rgb) {
         let (x, y) = (x.floor(), y.floor());
@@ -191,10 +173,6 @@ impl Aa {
 }
 
 impl Plot for Aa {
-    fn cover(&mut self, a: &Anim, r: usize, v: Tf) {
-        self.im.cover(a, r, v);
-    }
-
     fn tiny(&self) -> f64 {
         2.0 * self.lw
     }
@@ -258,7 +236,6 @@ pub fn still(a: &Anim, f: &Frame, v: Tf, p: &mut impl Plot) {
 }
 
 fn paint(a: &Anim, r: usize, v: Tf, p: &mut impl Plot) {
-    p.cover(a, r, v);
     let ls: Vec<Vec<Pt>> = a.loops(r).iter().map(|l| l.iter().map(|q| at(v, q)).collect()).collect();
     p.fill(&ls, a.col[r]);
 }
@@ -390,7 +367,7 @@ mod tests {
             })
             .collect();
         let q = Quant { w: 100, h: 100, pal: vec![[200, 0, 0]], lab: vec![] };
-        let a = build(&q, &[Region { px: vec![], color: 0, area: 0, loops: vec![l] }], 16, 1);
+        let a = build(&q, &[Region { shapes: vec![], color: 0, area: 0, loops: vec![l] }], 16, 1);
         let mut im = Img::new(100, 100, DARK.bg);
         draw(&a, 0.5, [1.0, 0.0, 0.0], &mut im);
         assert!(count(&im, DARK.pen) > 20 && count(&im, DARK.arm) > 0);
@@ -409,9 +386,7 @@ mod tests {
             })
             .collect();
         let q = Quant { w: 100, h: 100, pal: vec![[200, 0, 0], [0, 0, 200]], lab: vec![] };
-        let regs: Vec<Region> = (0..4)
-            .map(|c| Region { px: (c * 2500..(c + 1) * 2500).map(|i| i as u32).collect(), color: c as u8 % 2, area: 1, loops: vec![l.iter().map(|p| (p.0 + c as f64, p.1)).collect()] })
-            .collect();
+        let regs: Vec<Region> = (0..4).map(|c| Region { shapes: vec![], color: c % 2, area: 1, loops: vec![l.iter().map(|p| (p.0 + c as f64, p.1)).collect()] }).collect();
         let mut a = build(&q, &regs, 16, 1);
         a.th = NIGHT;
         for keep in [true, false] {
@@ -424,9 +399,26 @@ mod tests {
             let mut full = Aa::new(100, 100, NIGHT.bg, 1.0);
             draw(&a, a.len, [1.0, 0.0, 0.0], &mut full);
             assert!(out.im.px == full.im.px, "keep {keep}");
-            if !keep {
-                assert!(!full.im.px.contains(&NIGHT.bg), "every pixel covered");
-            }
+        }
+    }
+
+    #[test]
+    fn fills_leave_no_gaps() {
+        let mut r = 3u32;
+        let lab = (0..40 * 30)
+            .map(|_| {
+                r = r.wrapping_mul(1103515245).wrapping_add(12345);
+                (r >> 16) as u8 % 4
+            })
+            .collect();
+        let q = Quant { w: 40, h: 30, pal: vec![[10, 0, 0], [0, 10, 0], [0, 0, 10], [9, 9, 9]], lab };
+        let mut a = build(&q, &crate::trace::regions(&q, 64), 8, 4);
+        a.th.bg = [255, 0, 255];
+        for s in [1.0, 2.3, 7.0] {
+            let (w, h) = ((40.0 * s) as usize, (30.0 * s) as usize);
+            let mut im = Aa::new(w, h, a.th.bg, 1.5);
+            draw(&a, a.len, [s, 0.0, 0.0], &mut im);
+            assert!(!im.im.px.iter().any(|p| p[0] > 20 || p[2] > 20 && p[1] < 5), "gap at scale {s}");
         }
     }
 }

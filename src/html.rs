@@ -1,38 +1,9 @@
 use crate::anim::Anim;
-use crate::Rgb;
-use image::ImageEncoder;
+use crate::{Pt, Rgb};
 use std::fmt::Write;
 
 fn hex(c: Rgb) -> String {
     format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
-}
-
-fn b64(d: &[u8]) -> String {
-    const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut s = String::with_capacity(d.len() * 4 / 3 + 4);
-    for c in d.chunks(3) {
-        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
-        for i in 0..4 {
-            s.push(if i <= c.len() { A[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
-        }
-    }
-    s
-}
-
-fn under(a: &Anim) -> Option<String> {
-    if a.keep || a.px.is_empty() {
-        return None;
-    }
-    let mut px = vec![a.th.bg; a.w * a.h];
-    for (r, ps) in a.px.iter().enumerate() {
-        for &i in ps {
-            px[i as usize] = a.col[r];
-        }
-    }
-    let px = px.concat();
-    let mut png = vec![];
-    image::codecs::png::PngEncoder::new(&mut png).write_image(&px, a.w as u32, a.h as u32, image::ExtendedColorType::Rgb8).ok()?;
-    Some(b64(&png))
 }
 
 pub fn svg(a: &Anim, hidden: bool) -> String {
@@ -41,16 +12,14 @@ pub fn svg(a: &Anim, hidden: bool) -> String {
         a.w, a.h, hex(a.th.bg)
     );
     let hide = if hidden { r#" display="none""# } else { "" };
-    if let Some(d) = under(a) {
-        write!(s, r#"<image id="u" width="{}" height="{}" href="data:image/png;base64,{d}"{hide}/>"#, a.w, a.h).unwrap();
-    }
     for r in 0..a.col.len() {
         let mut d = String::new();
-        for t in a.tr.iter().filter(|t| t.reg == r) {
-            for (i, p) in t.pts.iter().enumerate() {
-                write!(d, "{}{:.1} {:.1}", if i == 0 { "M" } else { "L" }, p.0, p.1).unwrap();
+        let ls: Vec<(&[Pt], bool)> = if a.keep { a.tr.iter().filter(|t| t.reg == r).map(|t| (t.pts.as_slice(), t.span == 1.0)).collect() } else { a.loops(r).into_iter().map(|l| (l, true)).collect() };
+        for (l, closed) in ls {
+            for (i, p) in l.iter().enumerate() {
+                write!(d, "{}{:.2} {:.2}", if i == 0 { "M" } else { "L" }, p.0, p.1).unwrap();
             }
-            if t.span == 1.0 {
+            if closed {
                 d.push('Z');
             }
         }
@@ -59,7 +28,7 @@ pub fn svg(a: &Anim, hidden: bool) -> String {
             let lw = a.w.max(a.h) as f64 / 800.0;
             write!(s, r#"<path class="r" fill="none" stroke="{c}" stroke-width="{lw:.2}" stroke-linejoin="round" d="{d}"{hide}/>"#).unwrap();
         } else {
-            write!(s, r#"<path class="r" fill="{c}" stroke="{c}" stroke-width="1" stroke-linejoin="round" fill-rule="evenodd" d="{d}"{hide}/>"#).unwrap();
+            write!(s, r#"<path class="r" fill="{c}" stroke="{c}" stroke-width="0.5" stroke-linejoin="round" fill-rule="evenodd" d="{d}"{hide}/>"#).unwrap();
         }
     }
     s + "</svg>"
@@ -100,7 +69,7 @@ pub fn page(a: &Anim, sec: f64) -> String {
     )
 }
 
-const JS: &str = r##"const svg = document.querySelector('svg'), regs = [...svg.querySelectorAll('.r')], U = document.getElementById('u');
+const JS: &str = r##"const svg = document.querySelector('svg'), regs = [...svg.querySelectorAll('.r')];
 const mk = (c, w) => {
   const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
   p.setAttribute('fill', 'none'); p.setAttribute('stroke', c); p.setAttribute('stroke-width', w);
@@ -124,7 +93,6 @@ function step(now) {
   if (t0 === null) t0 = now;
   const t = Math.min((now - t0) / 1000 / D.sec, D.len);
   let c = '', a = '', p = '';
-  if (U) U.setAttribute('display', t >= D.len ? 'inline' : 'none');
   regs.forEach((el, r) => {
     const on = D.done[r] <= t;
     el.setAttribute('display', on ? 'inline' : 'none');
@@ -166,7 +134,7 @@ mod tests {
             })
             .collect();
         let q = Quant { w: 100, h: 100, pal: vec![[200, 0, 0], [0, 0, 200]], lab: vec![] };
-        let regs = [Region { px: vec![], color: 0, area: 2, loops: vec![l.clone()] }, Region { px: vec![], color: 1, area: 1, loops: vec![l] }];
+        let regs = [Region { shapes: vec![], color: 0, area: 2, loops: vec![l.clone()] }, Region { shapes: vec![], color: 1, area: 1, loops: vec![l] }];
         build(&q, &regs, 16, 8)
     }
 
@@ -176,11 +144,6 @@ mod tests {
         assert_eq!(s.matches(r#"class="r""#).count(), 2);
         assert_eq!(s.matches(r#"display="none""#).count(), 2);
         assert!(s.contains(r#""len":1"#) && s.contains("requestAnimationFrame"));
-    }
-
-    #[test]
-    fn base64() {
-        assert_eq!((b64(b"Man"), b64(b"Ma"), b64(b"M")), ("TWFu".into(), "TWE=".into(), "TQ==".into()));
     }
 
     #[test]

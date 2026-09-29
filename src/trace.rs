@@ -1,13 +1,15 @@
-use crate::quant::{comps, nb, Quant};
+use crate::quant::{comps, Quant};
 use crate::Pt;
 use std::collections::HashMap;
 
 pub struct Region {
-    pub px: Vec<u32>,
     pub color: u8,
     pub area: usize,
     pub loops: Vec<Vec<Pt>>,
+    pub shapes: Vec<Vec<Pt>>,
 }
+
+type V = (i32, i32);
 
 pub fn regions(q: &Quant, m: usize) -> Vec<Region> {
     let (id, n) = comps(&q.lab, q.w, q.h);
@@ -15,38 +17,90 @@ pub fn regions(q: &Quant, m: usize) -> Vec<Region> {
     for (i, &c) in id.iter().enumerate() {
         px[c as usize].push(i);
     }
+    let (w, h) = (q.w as i32, q.h as i32);
+    let lab = |x: i32, y: i32| if x >= 0 && y >= 0 && x < w && y < h { id[(y * w + x) as usize] } else { u32::MAX };
+    let cut = |(x, y): V| {
+        let (a, b, c, d) = (lab(x - 1, y - 1), lab(x, y - 1), lab(x - 1, y), lab(x, y));
+        (a != b) as u8 + (c != d) as u8 + (a != c) as u8 + (b != d) as u8 > 2 || (x == 0 || x == w) && (y == 0 || y == h)
+    };
+    let ls: Vec<Vec<Vec<V>>> = px.iter().enumerate().map(|(c, ps)| edge_loops(ps, &id, c as u32, q.w, q.h)).collect();
+    let pos = relax(&ls, w, h);
+    let mut seen: HashMap<(V, V), (usize, bool)> = HashMap::new();
+    let mut pieces: Vec<Vec<Pt>> = vec![];
     let mut out = vec![];
-    for (c, ps) in px.iter().enumerate() {
-        let loops: Vec<_> = edge_loops(ps, &id, c as u32, q.w, q.h)
-            .into_iter()
-            .filter(|l| l.len() >= 8)
-            .map(|l| resample(&chaikin(&l.iter().map(|p| (p.0 as f64, p.1 as f64)).collect::<Vec<_>>()), m))
-            .collect();
-        if !loops.is_empty() {
-            out.push(Region { px: ps.iter().map(|&i| i as u32).collect(), color: q.lab[ps[0]], area: ps.len(), loops });
-        }
+    for (ps, l) in px.iter().zip(&ls) {
+        let shapes: Vec<Vec<Pt>> = l.iter().map(|l| shape(l, &pos, &cut, &mut seen, &mut pieces)).collect();
+        let loops = shapes.iter().map(|s| resample(s, m)).collect();
+        out.push(Region { color: q.lab[ps[0]], area: ps.len(), loops, shapes });
     }
     out.sort_by(|a, b| b.area.cmp(&a.area));
-    let mut own = vec![u32::MAX; id.len()];
-    for (r, g) in out.iter().enumerate() {
-        for &i in &g.px {
-            own[i as usize] = r as u32;
+    out
+}
+
+fn relax(ls: &[Vec<Vec<V>>], w: i32, h: i32) -> HashMap<V, Pt> {
+    let mut nb: HashMap<V, Vec<V>> = HashMap::new();
+    for l in ls.iter().flatten() {
+        for i in 0..l.len() {
+            let (a, b) = (l[i], l[(i + 1) % l.len()]);
+            for (p, q) in [(a, b), (b, a)] {
+                let e = nb.entry(p).or_default();
+                if !e.contains(&q) {
+                    e.push(q);
+                }
+            }
         }
     }
-    let mut left: Vec<usize> = (0..own.len()).filter(|&i| own[i] == u32::MAX).collect();
-    while !left.is_empty() && !out.is_empty() {
-        let n = left.len();
-        left.retain(|&i| match nb(i, q.w, q.h).map(|j| own[j]).find(|&o| o != u32::MAX) {
-            Some(o) => {
-                own[i] = o;
-                out[o as usize].px.push(i as u32);
-                false
-            }
-            None => true,
+    let mut pos: HashMap<V, Pt> = nb.keys().map(|&v| (v, (v.0 as f64, v.1 as f64))).collect();
+    for k in [0.5, -0.53, 0.5, -0.53, 0.5, -0.53] {
+        let next: Vec<(V, Pt)> = nb
+            .iter()
+            .map(|(&v, ns)| {
+                let p = pos[&v];
+                let m = ns.iter().fold((0.0, 0.0), |s, q| (s.0 + pos[q].0, s.1 + pos[q].1));
+                let (mx, my) = (m.0 / ns.len() as f64, m.1 / ns.len() as f64);
+                let fx = v.0 == 0 || v.0 == w;
+                let fy = v.1 == 0 || v.1 == h;
+                (v, (if fx { p.0 } else { p.0 + k * (mx - p.0) }, if fy { p.1 } else { p.1 + k * (my - p.1) }))
+            })
+            .collect();
+        pos.extend(next);
+    }
+    pos
+}
+
+fn shape(l: &[V], pos: &HashMap<V, Pt>, cut: &dyn Fn(V) -> bool, seen: &mut HashMap<(V, V), (usize, bool)>, pieces: &mut Vec<Vec<Pt>>) -> Vec<Pt> {
+    let n = l.len();
+    let f = |v: &V| pos[v];
+    let mut get = |vs: Vec<V>, closed: bool| {
+        let k = vs.len();
+        let (i, rev) = *seen.entry((vs[0], vs[1])).or_insert_with(|| {
+            let mut p: Vec<Pt> = vs.iter().map(f).collect();
+            p = if closed { chaikin(&p) } else { chaikin_open(&p) };
+            pieces.push(p);
+            (pieces.len() - 1, false)
         });
-        if left.len() == n {
-            break;
+        if !rev {
+            seen.insert(if closed { (vs[0], vs[k - 1]) } else { (vs[k - 1], vs[k - 2]) }, (i, true));
         }
+        let mut p = pieces[i].clone();
+        if rev {
+            p.reverse();
+        }
+        p
+    };
+    let js: Vec<usize> = (0..n).filter(|&i| cut(l[i])).collect();
+    if js.is_empty() {
+        let k = (0..n).min_by_key(|&i| l[i]).unwrap();
+        return get(l[k..].iter().chain(&l[..k]).copied().collect(), true);
+    }
+    let mut out = vec![];
+    for (a, &ja) in js.iter().enumerate() {
+        let jb = js[(a + 1) % js.len()];
+        let len = (jb + n - ja - 1) % n + 1;
+        let vs: Vec<V> = (0..=len).map(|i| l[(ja + i) % n]).collect();
+        let mut p = get(vs, false);
+        p.pop();
+        out.extend(p);
     }
     out
 }
@@ -87,6 +141,17 @@ fn edge_loops(ps: &[usize], id: &[u32], c: u32, w: usize, h: usize) -> Vec<Vec<(
         }
     }
     loops
+}
+
+fn chaikin_open(l: &[Pt]) -> Vec<Pt> {
+    let mut out = vec![l[0]];
+    for w in l.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        out.push((0.75 * a.0 + 0.25 * b.0, 0.75 * a.1 + 0.25 * b.1));
+        out.push((0.25 * a.0 + 0.75 * b.0, 0.25 * a.1 + 0.75 * b.1));
+    }
+    out.push(l[l.len() - 1]);
+    out
 }
 
 pub fn chaikin(l: &[Pt]) -> Vec<Pt> {
@@ -166,14 +231,41 @@ mod tests {
     }
 
     #[test]
-    fn tiny_dropped() {
+    fn tiny_kept() {
         let mut q = square();
         q.lab = vec![0; 400];
         q.lab[0] = 1;
-        let rs = regions(&q, 64);
-        assert_eq!(rs.len(), 1);
-        assert_eq!(rs[0].loops.len(), 1);
-        assert_eq!(rs[0].px.len(), 400);
+        assert_eq!(regions(&q, 64).len(), 2);
+    }
+
+    fn inside(ls: &[Vec<Pt>], p: Pt) -> bool {
+        let mut n = false;
+        for l in ls {
+            for i in 0..l.len() {
+                let (a, b) = (l[i], l[(i + 1) % l.len()]);
+                if (a.1 > p.1) != (b.1 > p.1) && p.0 < a.0 + (p.1 - a.1) / (b.1 - a.1) * (b.0 - a.0) {
+                    n = !n;
+                }
+            }
+        }
+        n
+    }
+
+    #[test]
+    fn shapes_tile() {
+        let mut r = 7u32;
+        let lab = (0..30 * 20)
+            .map(|_| {
+                r = r.wrapping_mul(1103515245).wrapping_add(12345);
+                (r >> 16) as u8 % 3
+            })
+            .collect();
+        let rs = regions(&Quant { w: 30, h: 20, pal: vec![[0; 3]; 3], lab }, 64);
+        for i in 0..30 * 20 * 9 {
+            let p = ((i % 90) as f64 / 3.0 + 0.17, (i / 90) as f64 / 3.0 + 0.11);
+            let n = rs.iter().filter(|g| inside(&g.shapes, p)).count();
+            assert_eq!(n, 1, "{p:?}");
+        }
     }
 
     #[test]
