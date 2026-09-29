@@ -1,3 +1,4 @@
+pub mod anim;
 pub mod fft;
 pub mod quant;
 pub mod trace;
