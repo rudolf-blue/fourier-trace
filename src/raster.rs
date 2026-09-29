@@ -52,7 +52,9 @@ impl Plot for Img {
     }
 
     fn fill(&mut self, loops: &[Vec<Pt>], c: Rgb) {
-        for y in 0..self.h {
+        let ys = loops.iter().flatten().map(|p| p.1);
+        let (y0, y1) = ys.fold((f64::MAX, f64::MIN), |(a, b), y| (a.min(y), b.max(y)));
+        for y in (y0.max(0.0) as usize)..(y1.max(0.0).ceil() as usize).min(self.h) {
             let yc = y as f64 + 0.5;
             let mut xs = vec![];
             for l in loops {
@@ -70,6 +72,12 @@ impl Plot for Img {
                 for x in x0..x1 {
                     self.px[y * self.w + x] = c;
                 }
+            }
+        }
+        // stroke the edge too so neighbours meet
+        for l in loops {
+            for i in 0..l.len() {
+                self.line(l[i], l[(i + 1) % l.len()], c);
             }
         }
     }
@@ -129,14 +137,14 @@ mod tests {
     fn fill_square() {
         let mut im = Img::new(10, 10, [0; 3]);
         im.fill(&[sq(2.0, 6.0)], [9; 3]);
-        assert_eq!(count(&im, [9; 3]), 16);
+        assert_eq!(count(&im, [9; 3]), 25);
     }
 
     #[test]
     fn fill_hole() {
         let mut im = Img::new(10, 10, [0; 3]);
         im.fill(&[sq(0.0, 10.0), sq(3.0, 7.0)], [9; 3]);
-        assert_eq!(count(&im, [9; 3]), 84);
+        assert_eq!(count(&im, [9; 3]), 91);
     }
 
     #[test]

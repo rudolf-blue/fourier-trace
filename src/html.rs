@@ -21,7 +21,7 @@ pub fn svg(a: &Anim, hidden: bool) -> String {
             d.push('Z');
         }
         let hide = if hidden { r#" display="none""# } else { "" };
-        write!(s, r#"<path class="r" fill="{}" fill-rule="evenodd" d="{}"{}/>"#, hex(a.col[r]), d, hide).unwrap();
+        write!(s, r#"<path class="r" fill="{0}" stroke="{0}" stroke-width="1" stroke-linejoin="round" fill-rule="evenodd" d="{1}"{2}/>"#, hex(a.col[r]), d, hide).unwrap();
     }
     s + "</svg>"
 }
