@@ -1,0 +1,10 @@
+target/
+*.gif
+*.mp4
+out.html
+.DS_Store
+/*.png
+/*.jpg
+/*.jpeg
+/*.webp
+!img/*
