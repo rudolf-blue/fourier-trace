@@ -61,7 +61,7 @@ fn show(o: &mut impl Write, a: &Anim, t: f64, cw: usize, ch: usize, tc: bool) ->
     let s = (cw as f64 * 2.0 / a.w as f64).min(ch as f64 * 4.0 / a.h as f64);
     let (ox, oy) = ((cw as f64 * 2.0 - a.w as f64 * s) / 2.0, (ch as f64 * 4.0 - a.h as f64 * s) / 2.0);
     let mut cv = Canvas::new(cw, ch, ox, oy, a.th.bg);
-    draw(a, t, s, &mut cv);
+    draw(a, t, [s, 0.0, 0.0], &mut cv);
     let (mut lf, mut lb) = (None, None);
     for y in 0..ch {
         queue!(o, MoveTo(0, y as u16))?;

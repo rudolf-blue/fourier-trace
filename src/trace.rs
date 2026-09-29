@@ -9,10 +9,6 @@ pub struct Region {
 }
 
 pub fn regions(q: &Quant, m: usize) -> Vec<Region> {
-    regions_with(q, m, 0.0, 1)
-}
-
-pub fn regions_with(q: &Quant, m: usize, sp: f64, passes: usize) -> Vec<Region> {
     let (id, n) = comps(&q.lab, q.w, q.h);
     let mut px = vec![vec![]; n];
     for (i, &c) in id.iter().enumerate() {
@@ -23,14 +19,7 @@ pub fn regions_with(q: &Quant, m: usize, sp: f64, passes: usize) -> Vec<Region> 
         let loops: Vec<_> = edge_loops(ps, &id, c as u32, q.w, q.h)
             .into_iter()
             .filter(|l| l.len() >= 8)
-            .map(|l| {
-                let mut v: Vec<Pt> = l.iter().map(|p| (p.0 as f64, p.1 as f64)).collect();
-                for _ in 0..passes {
-                    v = chaikin(&v);
-                }
-                let n = if sp > 0.0 { ((perim(&v) / sp) as usize).next_power_of_two().clamp(32, m) } else { m };
-                resample(&v, n)
-            })
+            .map(|l| resample(&chaikin(&l.iter().map(|p| (p.0 as f64, p.1 as f64)).collect::<Vec<_>>()), m))
             .collect();
         if !loops.is_empty() {
             out.push(Region { color: q.lab[ps[0]], area: ps.len(), loops });
@@ -78,7 +67,7 @@ fn edge_loops(ps: &[usize], id: &[u32], c: u32, w: usize, h: usize) -> Vec<Vec<(
     loops
 }
 
-fn chaikin(l: &[Pt]) -> Vec<Pt> {
+pub fn chaikin(l: &[Pt]) -> Vec<Pt> {
     let n = l.len();
     (0..n)
         .flat_map(|i| {
@@ -93,7 +82,7 @@ fn dist(a: Pt, b: Pt) -> f64 {
     (b.0 - a.0).hypot(b.1 - a.1)
 }
 
-fn perim(l: &[Pt]) -> f64 {
+pub fn perim(l: &[Pt]) -> f64 {
     (0..l.len()).map(|i| dist(l[i], l[(i + 1) % l.len()])).sum()
 }
 
@@ -152,14 +141,6 @@ mod tests {
         assert_eq!(rs[1].loops.len(), 1);
         assert!((area(&rs[1].loops[0]) - 100.0).abs() < 2.0);
         assert!(rs.iter().all(|r| r.loops.iter().all(|l| l.len() == 256)));
-    }
-
-    #[test]
-    fn points_follow_length() {
-        let rs = regions_with(&square(), 1024, 2.0, 2);
-        let mut n: Vec<usize> = rs[0].loops.iter().map(|l| l.len()).collect();
-        n.sort();
-        assert_eq!(n, vec![32, 64]);
     }
 
     #[test]

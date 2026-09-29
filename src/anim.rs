@@ -1,13 +1,14 @@
-use crate::fft::{chain, terms, Term};
+use crate::fft::{curve, terms, Term};
 use crate::quant::Quant;
 use crate::raster::{Theme, DARK};
-use crate::trace::Region;
+use crate::trace::{perim, Region};
 use crate::{Pt, Rgb};
 
 pub struct Trace {
     pub reg: usize,
     pub start: f64,
     pub dur: f64,
+    pub span: f64,
     pub terms: Vec<Term>,
     pub pts: Vec<Pt>,
 }
@@ -36,33 +37,37 @@ pub struct Frame {
     pub active: Vec<(usize, f64)>,
 }
 
-fn perim(l: &[Pt]) -> f64 {
-    (0..l.len()).map(|i| (l[(i + 1) % l.len()].0 - l[i].0).hypot(l[(i + 1) % l.len()].1 - l[i].1)).sum()
+fn lay(w: usize, h: usize, col: Vec<Rgb>, items: Vec<(usize, &[Pt], f64)>, k: usize, par: usize) -> Anim {
+    let len: Vec<f64> = items.iter().map(|x| perim(x.1) * x.2).collect();
+    let mut ps = len.clone();
+    ps.sort_by(f64::total_cmp);
+    let mid = ps.get(ps.len() / 2).copied().unwrap_or(1.0).max(1e-9);
+    let mut a = Anim { w, h, done: vec![0.0; col.len()], col, tr: vec![], len: 0.0, th: DARK, keep: false };
+    let mut free = vec![0.0f64; par];
+    for (i, (r, l, span)) in items.into_iter().enumerate() {
+        let terms = terms(l, k);
+        let mut pts = curve(&terms, l.len());
+        pts.truncate((l.len() as f64 * span) as usize + 1);
+        let d = (len[i] / mid).sqrt().clamp(0.5, 2.5) * jitter(i);
+        let lane = (0..par).min_by(|&i, &j| free[i].total_cmp(&free[j])).unwrap();
+        let start = free[lane];
+        free[lane] += d;
+        a.done[r] = a.done[r].max(start + d);
+        a.tr.push(Trace { reg: r, start, dur: d, span, terms, pts });
+    }
+    a.len = a.done.iter().copied().fold(0.0, f64::max);
+    a
 }
 
 pub fn build(q: &Quant, regs: &[Region], k: usize, par: usize) -> Anim {
-    let mut a = Anim { w: q.w, h: q.h, col: vec![], done: vec![], tr: vec![], len: 0.0, th: DARK, keep: false };
-    let mut ps: Vec<f64> = regs.iter().flat_map(|r| r.loops.iter().map(|l| perim(l))).collect();
-    ps.sort_by(f64::total_cmp);
-    let mid = ps.get(ps.len() / 2).copied().unwrap_or(1.0).max(1e-9);
-    let mut free = vec![0.0f64; par];
-    for (r, reg) in regs.iter().enumerate() {
-        let mut done: f64 = 0.0;
-        for l in &reg.loops {
-            let terms = terms(l, k);
-            let n = l.len();
-            let pts = (0..n).map(|i| *chain(&terms, i as f64 / n as f64).last().unwrap()).collect();
-            let dur = (perim(l) / mid).sqrt().clamp(0.5, 2.5) * jitter(a.tr.len());
-            let lane = (0..par).min_by(|&i, &j| free[i].total_cmp(&free[j])).unwrap();
-            let start = free[lane];
-            free[lane] += dur;
-            done = done.max(start + dur);
-            a.tr.push(Trace { reg: r, start, dur, terms, pts });
-        }
-        a.col.push(q.pal[reg.color as usize]);
-        a.done.push(done);
-    }
-    a.len = a.done.iter().copied().fold(0.0, f64::max);
+    let items = regs.iter().enumerate().flat_map(|(r, g)| g.loops.iter().map(move |l| (r, l.as_slice(), 1.0))).collect();
+    lay(q.w, q.h, regs.iter().map(|g| q.pal[g.color as usize]).collect(), items, k, par)
+}
+
+pub fn strokes(w: usize, h: usize, s: &[(Vec<Pt>, f64, Rgb)], k: usize, par: usize) -> Anim {
+    let items = s.iter().enumerate().map(|(i, x)| (i, x.0.as_slice(), x.1)).collect();
+    let mut a = lay(w, h, s.iter().map(|x| x.2).collect(), items, k, par);
+    a.keep = true;
     a
 }
 

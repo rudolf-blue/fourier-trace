@@ -78,3 +78,20 @@ fn line_art() {
     let svg = std::fs::read_to_string(d.join("lines.svg")).unwrap();
     assert!(svg.contains("#ff9999"), "{}", &svg[..svg.len().min(400)]);
 }
+
+#[test]
+fn video_input() {
+    let d = std::env::temp_dir().join("ft-e2e5");
+    std::fs::create_dir_all(&d).unwrap();
+    let clip = d.join("in.mp4");
+    let ok = Command::new("ffmpeg").args(["-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=96x64:rate=5:duration=1"]).arg(&clip).status();
+    if !ok.is_ok_and(|s| s.success()) {
+        return;
+    }
+    assert_eq!(bin().arg(&clip).status().unwrap().code(), Some(1), "needs -o");
+    for ext in ["gif", "mp4"] {
+        let out = d.join(format!("out.{ext}"));
+        assert!(bin().arg(&clip).arg("-o").arg(&out).args(["--size", "64"]).status().unwrap().success(), "{ext}");
+        assert!(std::fs::metadata(&out).unwrap().len() > 100, "{ext}");
+    }
+}

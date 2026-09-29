@@ -25,13 +25,19 @@ impl<W: Write> Gif<W> {
     }
 
     pub fn frame(&mut self, px: &[u8], delay: u16) -> io::Result<()> {
+        self.part(px, delay, [0, 0, self.width, self.height], None)
+    }
+
+    pub fn part(&mut self, px: &[u8], delay: u16, r: [u16; 4], trans: Option<u8>) -> io::Result<()> {
         let d = delay.to_le_bytes();
-        self.w.write_all(&[0x21, 0xF9, 4, 0, d[0], d[1], 0, 0])?;
-        self.w.write_all(&[0x2C, 0, 0, 0, 0])?;
-        self.w.write_all(&self.width.to_le_bytes())?;
-        self.w.write_all(&self.height.to_le_bytes())?;
+        let flags = if trans.is_some() { 5 } else { 4 };
+        self.w.write_all(&[0x21, 0xF9, 4, flags, d[0], d[1], trans.unwrap_or(0), 0, 0x2C])?;
+        for v in r {
+            self.w.write_all(&v.to_le_bytes())?;
+        }
+        self.w.write_all(&[0])?;
         let min = self.bits.max(2);
-        self.w.write_all(&[0, min])?;
+        self.w.write_all(&[min])?;
         for c in lzw(px, min).chunks(255) {
             self.w.write_all(&[c.len() as u8])?;
             self.w.write_all(c)?;

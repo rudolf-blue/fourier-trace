@@ -91,6 +91,16 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         return Err("no input image".into());
     }
     let dflt = |a: &Args, f: &str| !a.set.iter().any(|s| s == f);
+    let clip = is_clip(&a.input);
+    if clip {
+        a.lines = true;
+        if !a.out.as_ref().is_some_and(|o| o.ends_with(".mp4") || o.ends_with(".gif")) {
+            return Err("video input needs -o out.mp4 or out.gif".into());
+        }
+        if dflt(&a, "--max") {
+            a.max = 720;
+        }
+    }
     if a.lines {
         if dflt(&a, "--pts") {
             a.pts = 2048;
@@ -98,7 +108,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         if dflt(&a, "--circles") {
             a.circles = 400;
         }
-        if dflt(&a, "--max") {
+        if dflt(&a, "--max") && !clip {
             a.max = 2048;
         }
         if dflt(&a, "--min-area") {
@@ -111,6 +121,45 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         }
     }
     Ok(a)
+}
+
+fn is_clip(p: &str) -> bool {
+    let p = p.to_lowercase();
+    [".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v", ".gif"].iter().any(|e| p.ends_with(e))
+}
+
+// every frame of a video as finished line art
+fn clip(a: &Args) -> Result<(), String> {
+    let e = |e: std::io::Error| e.to_string();
+    let (mut ff, w, h, fps) = video::decode(&a.input, a.max).map_err(e)?;
+    let fps = if a.set.iter().any(|s| s == "--fps") { a.fps } else { fps.round().clamp(1.0, 60.0) as u32 };
+    let (ow, oh, s) = video::dims(w, h, a.size);
+    let o = a.out.as_deref().unwrap();
+    let th = raster::NIGHT;
+    let mut im = raster::Aa::new(ow, oh, th.bg, video::lw(ow, oh));
+    let mut sk = if o.ends_with(".gif") {
+        let inks: Vec<Rgb> = (0..216u16).map(|i| [i / 36, i / 6 % 6, i % 6].map(|v| (v * 51) as u8)).collect();
+        video::Sink::gif(BufWriter::new(std::fs::File::create(o).map_err(e)?), ow, oh, video::palette(th, &inks)).map_err(e)?
+    } else {
+        video::mp4_sink(o, ow, oh, fps, false).map_err(e)?
+    };
+    let mut rd = std::io::BufReader::new(ff.stdout.take().unwrap());
+    let mut px = vec![0u8; w * h * 3];
+    let mut n = 0;
+    while std::io::Read::read_exact(&mut rd, &mut px).is_ok() {
+        let rgb: Vec<Rgb> = px.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+        let mut an = anim::strokes(w, h, &edges::strokes(&rgb, w, h, a.blur, a.edges, a.min_area, a.pts), a.circles, 1);
+        an.th = th;
+        im.im.px.fill(th.bg);
+        raster::still(&an, &an.frame(an.len), [s, 0.0, 0.0], &mut im);
+        sk.put(&im.im, 1.0 / fps as f64).map_err(e)?;
+        n += 1;
+        eprint!("\rframe {n}");
+    }
+    eprintln!();
+    sk.finish().map_err(e)?;
+    ff.wait().map_err(e)?;
+    Ok(())
 }
 
 // alpha over white
@@ -129,26 +178,30 @@ fn load(path: &str) -> Result<(Vec<Rgb>, usize, usize), String> {
 }
 
 fn run(a: &Args) -> Result<(), String> {
+    if is_clip(&a.input) {
+        return clip(a);
+    }
     let (px, w, h) = load(&a.input)?;
     let (px, w, h) = quant::shrink(&px, w, h, a.max);
-    let (q, regs) = if a.lines {
-        let q = edges::quant(&px, w, h, a.blur, a.edges, a.min_area, raster::NIGHT.bg);
-        let regs = trace::regions_with(&q, a.pts, 2.0, 4).into_iter().filter(|r| r.color != 0).collect();
-        (q, regs)
+    let (q, regs, st) = if a.lines {
+        let st = edges::strokes(&px, w, h, a.blur, a.edges, a.min_area, a.pts);
+        eprintln!("{} strokes", st.len());
+        (quant::Quant { w, h, pal: vec![], lab: vec![] }, vec![], st)
     } else {
         let q = quant::quantize(&px, w, h, a.colors, a.min_area);
         let regs = trace::regions(&q, a.pts);
-        (q, regs)
+        eprintln!("{} regions, {} loops", regs.len(), regs.iter().map(|r| r.loops.len()).sum::<usize>());
+        (q, regs, vec![])
     };
-    eprintln!("{} regions, {} loops", regs.len(), regs.iter().map(|r| r.loops.len()).sum::<usize>());
-    let loops: usize = regs.iter().map(|r| r.loops.len()).sum();
-    let par = if a.lines && !a.set.iter().any(|s| s == "--par") { loops.div_ceil(15).max(8) } else { a.par };
-    let th = if a.lines { raster::NIGHT } else { raster::DARK };
+    let par = if a.lines && !a.set.iter().any(|s| s == "--par") { st.len().div_ceil(15).max(8) } else { a.par };
     let mk = |k: usize| {
-        let mut an = anim::build(&q, &regs, k, par);
-        an.th = th;
-        an.keep = a.lines;
-        an
+        if a.lines {
+            let mut an = anim::strokes(w, h, &st, k, par);
+            an.th = raster::NIGHT;
+            an
+        } else {
+            anim::build(&q, &regs, k, par)
+        }
     };
     let an = mk(a.circles);
     let vo = video::Opts { size: a.size, fps: a.fps, sec: a.sec };
@@ -165,9 +218,10 @@ fn run(a: &Args) -> Result<(), String> {
     if a.tui {
         tui::run(&mk, a.circles, a.sec).map_err(e)?;
     } else if a.window || a.out.is_none() {
-        if cfg!(target_os = "macos") || a.window {
-            win::run(&mk, a.circles, a.sec, &title).map_err(e)?;
-        } else {
+        if let Err(x) = win::run(&mk, a.circles, a.sec, &title) {
+            if a.window {
+                return Err(x.to_string());
+            }
             tui::run(&mk, a.circles, a.sec).map_err(e)?;
         }
     }

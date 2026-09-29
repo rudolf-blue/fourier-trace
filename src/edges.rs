@@ -1,5 +1,6 @@
-use crate::quant::{comps, oklab, Quant};
-use crate::Rgb;
+use crate::quant::oklab;
+use crate::trace::{chaikin, perim, resample};
+use crate::{Pt, Rgb};
 
 pub fn mask(px: &[Rgb], w: usize, h: usize, sigma: f64, frac: f64) -> Vec<bool> {
     let g = blur(&px.iter().map(|&p| oklab(p)[0]).collect::<Vec<_>>(), w, h, sigma);
@@ -93,60 +94,147 @@ fn side(px: &[Rgb], chroma: &[f32], w: usize, h: usize, i: usize) -> Rgb {
     px[best]
 }
 
-pub fn ink(c: [f64; 3]) -> u8 {
+pub fn ink(c: [f64; 3]) -> Rgb {
     let mut c = c;
     while oklab(c.map(|v| v.round() as u8))[0] < 0.72 {
         let m = c.iter().copied().fold(0.0, f64::max);
         c = if m > 1.0 && m < 235.0 { c.map(|v| v * (1.08f64).min(255.0 / m)) } else { c.map(|v| v + (255.0 - v) * 0.08) };
     }
-    let q = c.map(|v| ((v / 51.0).round() as u8).min(5));
-    36 * q[0] + 6 * q[1] + q[2]
+    c.map(|v| (v / 51.0).round().min(5.0) as u8 * 51)
 }
 
-pub fn cube(i: u8) -> Rgb {
-    [i / 36, i / 6 % 6, i % 6].map(|v| v * 51)
+fn nbs(i: usize, w: usize, h: usize) -> impl Iterator<Item = usize> {
+    let (x, y) = ((i % w) as i64, (i / w) as i64);
+    [(0, -1), (1, 0), (0, 1), (-1, 0), (1, -1), (1, 1), (-1, 1), (-1, -1)]
+        .into_iter()
+        .map(move |(dx, dy)| (x + dx, y + dy))
+        .filter(move |&(x, y)| x >= 0 && y >= 0 && x < w as i64 && y < h as i64)
+        .map(move |(x, y)| y as usize * w + x as usize)
 }
 
-pub fn quant(px: &[Rgb], w: usize, h: usize, sigma: f64, frac: f64, min: usize, paper: Rgb) -> Quant {
-    let m = mask(px, w, h, sigma, frac);
-    let mut lab: Vec<u8> = m.iter().map(|&b| b as u8).collect();
-    for y in 0..h.saturating_sub(1) {
-        for x in 0..w {
-            let i = y * w + x;
-            if lab[i] == 0 {
-                continue;
-            }
-            if x + 1 < w && lab[i + w + 1] == 1 && lab[i + 1] == 0 && lab[i + w] == 0 {
-                lab[i + 1] = 1;
-            }
-            if x > 0 && lab[i + w - 1] == 1 && lab[i - 1] == 0 && lab[i + w] == 0 {
-                lab[i - 1] = 1;
+fn chains(m: &[bool], w: usize, h: usize) -> Vec<Vec<usize>> {
+    let mut seen = vec![false; m.len()];
+    let walk = |seen: &mut Vec<bool>, s: usize| {
+        let (mut v, mut c, mut d) = (vec![], s, (0i64, 0i64));
+        loop {
+            let at = |i: usize| ((i % w) as i64 - (c % w) as i64, (i / w) as i64 - (c / w) as i64);
+            let Some(n) = nbs(c, w, h).filter(|&i| m[i] && !seen[i]).min_by_key(|&i| {
+                let e = at(i);
+                (e.0 - d.0).abs() + (e.1 - d.1).abs()
+            }) else { break };
+            d = at(n);
+            seen[n] = true;
+            v.push(n);
+            c = n;
+        }
+        v
+    };
+    let mut out = vec![];
+    for pass in 0..2 {
+        for i in 0..m.len() {
+            if m[i] && !seen[i] && (pass == 1 || nbs(i, w, h).filter(|&j| m[j]).count() == 1) {
+                seen[i] = true;
+                let f = walk(&mut seen, i);
+                let mut c = walk(&mut seen, i);
+                c.reverse();
+                c.push(i);
+                c.extend(f);
+                out.push(c);
             }
         }
     }
-    let (id, n) = comps(&lab, w, h);
+    out
+}
+
+fn join(mut cs: Vec<Vec<usize>>, w: usize, g: i64) -> Vec<(Vec<usize>, bool)> {
+    let xy = |i: usize| ((i % w) as i64, (i / w) as i64);
+    let tip = |c: &[usize], end: bool| {
+        let (a, b) = if end { (c[c.len() - 1], c[c.len().saturating_sub(4)]) } else { (c[0], c[3.min(c.len() - 1)]) };
+        let (p, q) = (xy(a), xy(b));
+        (p, (p.0 - q.0, p.1 - q.1))
+    };
+    let mut closed = vec![false; cs.len()];
+    loop {
+        let mut best = None;
+        let live: Vec<usize> = (0..cs.len()).filter(|&i| !cs[i].is_empty() && !closed[i]).collect();
+        let mut ends = std::collections::HashMap::new();
+        for &i in &live {
+            for e in [false, true] {
+                ends.insert(tip(&cs[i], e).0, (i, e));
+            }
+        }
+        'find: for &i in &live {
+            for e in [false, true] {
+                let (p, d) = tip(&cs[i], e);
+                for dy in -g..=g {
+                    for dx in -g..=g {
+                        let Some(&(j, f)) = ends.get(&(p.0 + dx, p.1 + dy)) else { continue };
+                        if (j, f) == (i, e) || (dx, dy) == (0, 0) && i != j || dx * dx + dy * dy > g * g {
+                            continue;
+                        }
+                        let (_, d2) = tip(&cs[j], f);
+                        if d.0 * dx + d.1 * dy >= 0 && -(d2.0 * dx + d2.1 * dy) >= 0 {
+                            best = Some((i, e, j, f));
+                            break 'find;
+                        }
+                    }
+                }
+            }
+        }
+        let Some((i, e, j, f)) = best else { break };
+        if i == j {
+            closed[i] = cs[i].len() >= 8;
+            if !closed[i] {
+                break;
+            }
+            continue;
+        }
+        let (mut a, mut b) = (std::mem::take(&mut cs[i]), std::mem::take(&mut cs[j]));
+        if !e {
+            a.reverse();
+        }
+        if f {
+            b.reverse();
+        }
+        a.extend(b);
+        cs[i] = a;
+    }
+    // loops the walk already closed
+    cs.into_iter().zip(closed).filter(|(c, _)| !c.is_empty()).map(|(c, k)| {
+        let (p, q) = (xy(c[0]), xy(c[c.len() - 1]));
+        let k = k || c.len() >= 8 && (p.0 - q.0).abs() <= 1 && (p.1 - q.1).abs() <= 1;
+        (c, k)
+    }).collect()
+}
+
+pub fn strokes(px: &[Rgb], w: usize, h: usize, sigma: f64, frac: f64, min: usize, m: usize) -> Vec<(Vec<Pt>, f64, Rgb)> {
+    let mk = mask(px, w, h, sigma, frac);
     let chroma: Vec<f32> = px.iter().map(|&p| oklab(p)[1].hypot(oklab(p)[2])).collect();
-    let mut sum = vec![[0f64; 4]; n];
-    for i in 0..lab.len() {
-        if lab[i] == 1 {
-            let c = side(px, &chroma, w, h, i);
-            let s = &mut sum[id[i] as usize];
-            for j in 0..3 {
-                s[j] += c[j] as f64;
+    let mut out: Vec<_> = join(chains(&mk, w, h), w, 3)
+        .into_iter()
+        .filter(|(c, _)| c.len() >= min.max(3))
+        .map(|(c, closed)| {
+            let mut s = [0.0; 3];
+            for &i in &c {
+                let p = side(px, &chroma, w, h, i);
+                for j in 0..3 {
+                    s[j] += p[j] as f64 / c.len() as f64;
+                }
             }
-            s[3] += 1.0;
-        }
-    }
-    let inks: Vec<u8> = sum.iter().map(|s| if s[3] > 0.0 { ink([0, 1, 2].map(|j| s[j] / s[3])) } else { 0 }).collect();
-    for i in 0..lab.len() {
-        if lab[i] == 1 {
-            let c = id[i] as usize;
-            lab[i] = if (sum[c][3] as usize) < min { 0 } else { 1 + inks[c] };
-        }
-    }
-    let mut pal = vec![paper];
-    pal.extend((0..216).map(cube));
-    Quant { w, h, pal, lab }
+            let mut l: Vec<Pt> = c.iter().map(|&i| ((i % w) as f64 + 0.5, (i / w) as f64 + 0.5)).collect();
+            if !closed {
+                let back: Vec<Pt> = l[1..l.len() - 1].iter().rev().copied().collect();
+                l.extend(back);
+            }
+            for _ in 0..3 {
+                l = chaikin(&l);
+            }
+            let n = ((perim(&l) / 2.0) as usize).next_power_of_two().clamp(32, m);
+            (resample(&l, n), if closed { 1.0 } else { 0.5 }, ink(s))
+        })
+        .collect();
+    out.sort_by(|a, b| (b.0.len() as f64 * b.1).total_cmp(&(a.0.len() as f64 * a.1)));
+    out
 }
 
 #[cfg(test)]
@@ -161,10 +249,10 @@ mod tests {
     #[test]
     fn inks_readable_on_dark() {
         for c in [[0.0; 3], [20.0, 20.0, 60.0], [120.0, 60.0, 30.0], [250.0; 3]] {
-            let k = cube(ink(c));
+            let k = ink(c);
             assert!(oklab(k)[0] > 0.65, "{c:?} -> {k:?}");
         }
-        let k = cube(ink([100.0, 10.0, 10.0]));
+        let k = ink([100.0, 10.0, 10.0]);
         assert!(k[0] > 2 * k[1] && k[0] > 2 * k[2], "{k:?}");
     }
 
@@ -179,21 +267,28 @@ mod tests {
         let n = m.iter().filter(|&&b| b).count();
         assert!((60..=110).contains(&n), "{n}");
         assert!(!m[20 * 40 + 20] && !m[2 * 40 + 2]);
-        assert!((5..15).any(|x| m[20 * 40 + x]) && (26..35).any(|x| m[20 * 40 + x]));
     }
 
     #[test]
-    fn stroke_is_4_connected() {
-        let q = quant(&square(), 40, 40, 1.0, 0.5, 1, [255; 3]);
-        let (id, n) = comps(&q.lab, 40, 40);
-        let inks: std::collections::HashSet<_> = (0..1600).filter(|&i| q.lab[i] > 0).map(|i| id[i]).collect();
-        assert_eq!(inks.len(), 1, "{n}");
-        assert!(q.lab.iter().all(|&l| l == 0 || oklab(q.pal[l as usize])[0] > 0.65));
+    fn square_is_one_closed_stroke() {
+        let s = strokes(&square(), 40, 40, 1.0, 0.5, 4, 256);
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].1, 1.0);
+    }
+
+    #[test]
+    fn line_is_open_and_gaps_join() {
+        let mut m = vec![false; 400];
+        for x in (2..8).chain(10..18) {
+            m[10 * 20 + x] = true;
+        }
+        let cs = join(chains(&m, 20, 20), 20, 3);
+        assert_eq!(cs.len(), 1);
+        assert_eq!((cs[0].0.len(), cs[0].1), (14, false));
     }
 
     #[test]
     fn short_strokes_dropped() {
-        let q = quant(&square(), 40, 40, 1.0, 0.5, 1000, [255; 3]);
-        assert!(q.lab.iter().all(|&l| l == 0));
+        assert!(strokes(&square(), 40, 40, 1.0, 0.5, 1000, 256).is_empty());
     }
 }

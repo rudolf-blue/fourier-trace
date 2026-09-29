@@ -86,6 +86,16 @@ pub fn terms(pts: &[Pt], k: usize) -> Vec<Term> {
     t
 }
 
+pub fn curve(ts: &[Term], n: usize) -> Vec<Pt> {
+    let mut a = vec![C(0.0, 0.0); n];
+    for t in ts {
+        let i = t.f.rem_euclid(n as i32) as usize;
+        a[i] = a[i] + C(t.c.0, -t.c.1);
+    }
+    fft(&mut a);
+    a.iter().map(|c| (c.0, -c.1)).collect()
+}
+
 pub fn chain(ts: &[Term], t: f64) -> Vec<Pt> {
     let mut p = C(0.0, 0.0);
     ts.iter()
@@ -126,6 +136,15 @@ mod tests {
         let ts = terms(&pts, 64);
         assert_eq!(ts[0].f, 0);
         for (i, p) in pts.iter().enumerate() {
+            let q = *chain(&ts, i as f64 / 64.0).last().unwrap();
+            assert!((q.0 - p.0).abs() < 1e-9 && (q.1 - p.1).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn curve_matches_chain() {
+        let ts = terms(&wobble(), 5);
+        for (i, p) in curve(&ts, 64).iter().enumerate() {
             let q = *chain(&ts, i as f64 / 64.0).last().unwrap();
             assert!((q.0 - p.0).abs() < 1e-9 && (q.1 - p.1).abs() < 1e-9);
         }
