@@ -55,5 +55,11 @@ fn opaque_input() {
 fn bad_input_exits_1() {
     assert_eq!(bin().args(["/nonexistent.png", "-o", "x.svg"]).status().unwrap().code(), Some(1));
     assert_eq!(bin().args(["a.png", "--bogus", "1"]).status().unwrap().code(), Some(1));
-    assert_eq!(bin().args(["a.png", "-o", "x.bmp"]).status().unwrap().code(), Some(1));
+    let d = std::env::temp_dir().join("ft-e2e3");
+    std::fs::create_dir_all(&d).unwrap();
+    let png = d.join("disc.png");
+    disc(&png, false);
+    let o = bin().arg(&png).args(["-o", "x.bmp"]).output().unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("use .html"));
 }

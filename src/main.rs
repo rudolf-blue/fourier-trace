@@ -54,8 +54,8 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             continue;
         }
         let n: f64 = v.parse().map_err(|_| format!("bad number: {s} {v}"))?;
-        if n <= 0.0 {
-            return Err(format!("{s} must be positive"));
+        if !n.is_finite() || n <= 0.0 {
+            return Err(format!("{s} must be a positive number"));
         }
         match s.as_str() {
             "--colors" => a.colors = (n as usize).clamp(2, 64),
@@ -72,6 +72,11 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
     }
     if a.input.is_empty() {
         return Err("no input image".into());
+    }
+    if let Some(o) = &a.out {
+        if ![".html", ".svg", ".gif", ".mp4"].iter().any(|e| o.ends_with(e)) {
+            return Err(format!("{o}: use .html, .svg, .gif or .mp4"));
+        }
     }
     Ok(a)
 }
@@ -105,7 +110,7 @@ fn run(a: &Args) -> Result<(), String> {
         Some(o) if o.ends_with(".svg") => std::fs::write(o, html::svg(&an, false)).map_err(e)?,
         Some(o) if o.ends_with(".gif") => video::gif(&an, &vo, BufWriter::new(std::fs::File::create(o).map_err(e)?)).map_err(e)?,
         Some(o) if o.ends_with(".mp4") => video::mp4(&an, &vo, o).map_err(e)?,
-        Some(o) => return Err(format!("{o}: use .html, .svg, .gif or .mp4")),
+        Some(_) => unreachable!(),
         None => {}
     }
     if a.tui || a.out.is_none() {
@@ -147,6 +152,8 @@ mod tests {
         assert!(p("-o x.gif").is_err());
         assert!(p("a.png --colors").is_err());
         assert!(p("a.png --sec -1").is_err());
+        assert!(p("a.png --sec inf").is_err());
+        assert!(p("a.png --sec nan").is_err());
     }
 
     #[test]

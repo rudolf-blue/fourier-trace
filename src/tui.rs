@@ -134,7 +134,7 @@ fn play(o: &mut impl Write, q: &Quant, regs: &[Region], mut k: usize, par: usize
         }
         let st = format!(
             " {:.1}/{}  circles {}  speed {:.2}x{}  [space] pause  [+-] speed  [ ] circles  [n] next  [q] quit",
-            t, a.len, k, speed, if pause { " (paused)" } else { "" }
+            t, a.len, a.tr.first().map_or(k, |t| t.terms.len()), speed, if pause { " (paused)" } else { "" }
         );
         queue!(o, MoveTo(0, ch as u16), ResetColor, Print(format!("{:w$.w$}", st, w = cw)))?;
         o.flush()?;
