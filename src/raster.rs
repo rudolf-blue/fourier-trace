@@ -40,6 +40,8 @@ pub trait Plot {
 
     fn glow(&mut self, _v: &[Pt], _closed: bool, _c: Rgb) {}
 
+    fn cover(&mut self, _a: &Anim, _on: &[bool], _v: Tf) {}
+
     fn circle(&mut self, o: Pt, r: f64, c: Rgb, wd: f64) {
         let n = (r * 1.5).clamp(8.0, 200.0) as usize;
         let v: Vec<Pt> = (0..n)
@@ -90,7 +92,35 @@ impl Img {
     }
 }
 
+impl Img {
+    pub fn cover_at(&mut self, a: &Anim, on: &[bool], v: Tf, cell: Pt, off: Pt) {
+        if a.own.is_empty() {
+            return;
+        }
+        for y in 0..self.h {
+            let sy = ((y as f64 + 0.5) * cell.1 - off.1 + v[2]) / v[0];
+            if sy < 0.0 || sy >= a.h as f64 {
+                continue;
+            }
+            let row = sy as usize * a.w;
+            for x in 0..self.w {
+                let sx = ((x as f64 + 0.5) * cell.0 - off.0 + v[1]) / v[0];
+                if sx >= 0.0 && sx < a.w as f64 {
+                    let r = a.own[row + sx as usize] as usize;
+                    if r < on.len() && on[r] {
+                        self.px[y * self.w + x] = a.col[r];
+                    }
+                }
+            }
+        }
+    }
+}
+
 impl Plot for Img {
+    fn cover(&mut self, a: &Anim, on: &[bool], v: Tf) {
+        self.cover_at(a, on, v, (1.0, 1.0), (0.0, 0.0));
+    }
+
     fn dot(&mut self, x: f64, y: f64, c: Rgb) {
         let (x, y) = (x.floor(), y.floor());
         if x >= 0.0 && y >= 0.0 && (x as usize) < self.w && (y as usize) < self.h {
@@ -167,6 +197,10 @@ impl Aa {
 }
 
 impl Plot for Aa {
+    fn cover(&mut self, a: &Anim, on: &[bool], v: Tf) {
+        self.im.cover(a, on, v);
+    }
+
     fn tiny(&self) -> f64 {
         2.0 * self.lw
     }
@@ -220,6 +254,13 @@ fn at(v: Tf, q: &Pt) -> Pt {
 
 pub fn still(a: &Anim, f: &Frame, v: Tf, p: &mut impl Plot) {
     let sc = |q: &Pt| at(v, q);
+    if !f.fills.is_empty() {
+        let mut on = vec![false; a.col.len()];
+        for &r in &f.fills {
+            on[r] = true;
+        }
+        p.cover(a, &on, v);
+    }
     for &r in &f.fills {
         let ls: Vec<Vec<Pt>> = a.loops(r).iter().map(|l| l.iter().map(sc).collect()).collect();
         p.fill(&ls, a.col[r]);
@@ -346,7 +387,7 @@ mod tests {
             })
             .collect();
         let q = Quant { w: 100, h: 100, pal: vec![[200, 0, 0]], lab: vec![] };
-        let a = build(&q, &[Region { color: 0, area: 0, loops: vec![l] }], 16, 1);
+        let a = build(&q, &[Region { px: vec![], color: 0, area: 0, loops: vec![l] }], 16, 1);
         let mut im = Img::new(100, 100, DARK.bg);
         draw(&a, 0.5, [1.0, 0.0, 0.0], &mut im);
         assert!(count(&im, DARK.pen) > 20 && count(&im, DARK.arm) > 0);
@@ -365,7 +406,7 @@ mod tests {
             })
             .collect();
         let q = Quant { w: 100, h: 100, pal: vec![[200, 0, 0], [0, 0, 200]], lab: vec![] };
-        let regs: Vec<Region> = (0..4).map(|c| Region { color: c % 2, area: 1, loops: vec![l.iter().map(|p| (p.0 + c as f64, p.1)).collect()] }).collect();
+        let regs: Vec<Region> = (0..4).map(|c| Region { px: vec![], color: c % 2, area: 1, loops: vec![l.iter().map(|p| (p.0 + c as f64, p.1)).collect()] }).collect();
         let mut a = build(&q, &regs, 16, 1);
         a.keep = true;
         a.th = NIGHT;

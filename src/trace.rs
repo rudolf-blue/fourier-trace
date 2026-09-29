@@ -1,8 +1,9 @@
-use crate::quant::{comps, Quant};
+use crate::quant::{comps, nb, Quant};
 use crate::Pt;
 use std::collections::HashMap;
 
 pub struct Region {
+    pub px: Vec<u32>,
     pub color: u8,
     pub area: usize,
     pub loops: Vec<Vec<Pt>>,
@@ -22,10 +23,31 @@ pub fn regions(q: &Quant, m: usize) -> Vec<Region> {
             .map(|l| resample(&chaikin(&l.iter().map(|p| (p.0 as f64, p.1 as f64)).collect::<Vec<_>>()), m))
             .collect();
         if !loops.is_empty() {
-            out.push(Region { color: q.lab[ps[0]], area: ps.len(), loops });
+            out.push(Region { px: ps.iter().map(|&i| i as u32).collect(), color: q.lab[ps[0]], area: ps.len(), loops });
         }
     }
     out.sort_by(|a, b| b.area.cmp(&a.area));
+    let mut own = vec![u32::MAX; id.len()];
+    for (r, g) in out.iter().enumerate() {
+        for &i in &g.px {
+            own[i as usize] = r as u32;
+        }
+    }
+    let mut left: Vec<usize> = (0..own.len()).filter(|&i| own[i] == u32::MAX).collect();
+    while !left.is_empty() && !out.is_empty() {
+        let n = left.len();
+        left.retain(|&i| match nb(i, q.w, q.h).map(|j| own[j]).find(|&o| o != u32::MAX) {
+            Some(o) => {
+                own[i] = o;
+                out[o as usize].px.push(i as u32);
+                false
+            }
+            None => true,
+        });
+        if left.len() == n {
+            break;
+        }
+    }
     out
 }
 
@@ -151,6 +173,7 @@ mod tests {
         let rs = regions(&q, 64);
         assert_eq!(rs.len(), 1);
         assert_eq!(rs[0].loops.len(), 1);
+        assert_eq!(rs[0].px.len(), 400);
     }
 
     #[test]

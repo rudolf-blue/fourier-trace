@@ -203,7 +203,7 @@ mod tests {
                 (50.0 + 20.0 * a.cos(), 30.0 + 20.0 * a.sin())
             })
             .collect();
-        let a = build(&q(), &[Region { color: 0, area: 1, loops: vec![l] }], 16, 8);
+        let a = build(&q(), &[Region { px: vec![], color: 0, area: 1, loops: vec![l] }], 16, 8);
         let mut buf = vec![];
         gif(&a, &Opts { size: 64, fps: 10, sec: 0.5 }, &mut buf).unwrap();
         assert_eq!(count_frames(&buf), (a.len * 5.0).ceil() as usize + 1);

@@ -70,7 +70,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let q = Quant { w: 100, h: 100, pal: vec![[0; 3]], lab: vec![] };
-        let regs: Vec<_> = (0..3).map(|_| Region { color: 0, area: 1, loops: vec![l.clone()] }).collect();
+        let regs: Vec<_> = (0..3).map(|_| Region { px: vec![], color: 0, area: 1, loops: vec![l.clone()] }).collect();
         build(&q, &regs, k, 1)
     }
 
