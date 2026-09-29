@@ -5,6 +5,7 @@ pub mod html;
 pub mod quant;
 pub mod raster;
 pub mod trace;
+pub mod tui;
 
 pub type Rgb = [u8; 3];
 pub type Pt = (f64, f64);
