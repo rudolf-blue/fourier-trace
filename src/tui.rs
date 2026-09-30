@@ -24,7 +24,21 @@ pub struct Canvas {
 
 impl Canvas {
     pub fn new(cw: usize, ch: usize, ox: f64, oy: f64, bg: Rgb) -> Canvas {
-        Canvas { cw, ch, ox, oy, dots: vec![0; cw * ch], fg: vec![[255; 3]; cw * ch], bg: Img::new(cw, ch, bg) }
+        Canvas { cw, ch, ox, oy, dots: vec![0; cw * ch], fg: vec![[255; 3]; cw * ch], bg: Img::new(cw * 2, ch * 4, bg) }
+    }
+
+    pub fn cell(&self, i: usize) -> (Rgb, Rgb, u8) {
+        let (x, y) = (i % self.cw * 2, i / self.cw * 4);
+        let px: Vec<Rgb> = (0..8).map(|k| self.bg.px[(y + k / 2) * self.bg.w + x + k % 2]).collect();
+        let count = |c: &Rgb| px.iter().filter(|p| *p == c).count();
+        let m1 = *px.iter().max_by_key(|c| count(c)).unwrap();
+        if self.dots[i] != 0 {
+            return (m1, self.fg[i], self.dots[i]);
+        }
+        let Some(&m2) = px.iter().filter(|&&c| c != m1).max_by_key(|c| count(c)) else { return (m1, m1, 0) };
+        let d = |a: Rgb, b: Rgb| (0..3).map(|j| (a[j] as i32 - b[j] as i32).pow(2)).sum::<i32>();
+        let bits = (0..8).filter(|&k| d(px[k], m2) < d(px[k], m1)).fold(0, |b, k| b | BITS[k / 2][k % 2]);
+        (m1, m2, bits)
     }
 }
 
@@ -44,8 +58,8 @@ impl Plot for Canvas {
     }
 
     fn fill(&mut self, loops: &[Vec<Pt>], c: Rgb) {
-        let ls: Vec<Vec<Pt>> = loops.iter().map(|l| l.iter().map(|p| ((p.0 + self.ox) / 2.0, (p.1 + self.oy) / 4.0)).collect()).collect();
-        self.bg.fill(&ls, c);
+        let ls: Vec<Vec<Pt>> = loops.iter().map(|l| l.iter().map(|p| (p.0 + self.ox, p.1 + self.oy)).collect()).collect();
+        self.bg.scan(&ls, c);
     }
 }
 
@@ -66,16 +80,16 @@ fn show(o: &mut impl Write, a: &Anim, t: f64, cw: usize, ch: usize, tc: bool) ->
     for y in 0..ch {
         queue!(o, MoveTo(0, y as u16))?;
         for x in 0..cw {
-            let i = y * cw + x;
-            if lb != Some(cv.bg.px[i]) {
-                queue!(o, SetBackgroundColor(col(cv.bg.px[i], tc)))?;
-                lb = Some(cv.bg.px[i]);
+            let (b, f, bits) = cv.cell(y * cw + x);
+            if lb != Some(b) {
+                queue!(o, SetBackgroundColor(col(b, tc)))?;
+                lb = Some(b);
             }
-            if cv.dots[i] != 0 && lf != Some(cv.fg[i]) {
-                queue!(o, SetForegroundColor(col(cv.fg[i], tc)))?;
-                lf = Some(cv.fg[i]);
+            if bits != 0 && lf != Some(f) {
+                queue!(o, SetForegroundColor(col(f, tc)))?;
+                lf = Some(f);
             }
-            let g = if cv.dots[i] == 0 { ' ' } else { char::from_u32(0x2800 + cv.dots[i] as u32).unwrap() };
+            let g = if bits == 0 { ' ' } else { char::from_u32(0x2800 + bits as u32).unwrap() };
             queue!(o, Print(g))?;
         }
     }
@@ -144,10 +158,15 @@ mod tests {
     }
 
     #[test]
-    fn fill_uses_cells() {
+    fn solid_inside_dots_on_edges() {
         let mut c = Canvas::new(4, 2, 0.0, 0.0, [0; 3]);
         c.fill(&[vec![(0.0, 0.0), (8.0, 0.0), (8.0, 8.0), (0.0, 8.0)]], [7; 3]);
-        assert!(c.bg.px.iter().all(|&p| p == [7; 3]));
+        assert!((0..8).all(|i| c.cell(i) == ([7; 3], [7; 3], 0)));
+        let mut c = Canvas::new(4, 2, 0.0, 0.0, [0; 3]);
+        c.fill(&[vec![(0.0, 0.0), (2.0, 0.0), (2.0, 1.0), (1.0, 1.0), (1.0, 4.0), (0.0, 4.0)]], [9; 3]);
+        let (b, f, bits) = c.cell(0);
+        assert_eq!((b, f), ([9; 3], [0; 3]));
+        assert_eq!(bits, 0x10 | 0x20 | 0x80);
     }
 
     #[test]
