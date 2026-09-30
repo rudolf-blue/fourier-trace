@@ -73,7 +73,8 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         }
         a.set.push(s.clone());
         match s.as_str() {
-            "--colors" => a.colors = (n as usize).clamp(2, 64),
+            // labels are one byte per pixel
+            "--colors" => a.colors = (n as usize).clamp(2, u8::MAX as usize + 1),
             "--min-area" => a.min_area = n as usize,
             "--circles" => a.circles = (n as usize).max(2),
             "--par" => a.par = (n as usize).max(1),
@@ -188,7 +189,7 @@ fn run(a: &Args) -> Result<(), String> {
     } else {
         let (px, w, h) = load(&a.input)?;
         let (px, w, h) = quant::shrink(&px, w, h, a.max);
-        if a.lines { edges::vectorize(&px, w, h, a.blur, a.edges, a.min_area) } else { trace::vectorize(&quant::quantize(&px, w, h, a.colors, a.min_area)) }
+        if a.lines { edges::vectorize(&px, w, h, a.blur, a.edges, a.min_area) } else { trace::vectorize(&quant::quantize(&px, w, h, a.colors, a.min_area), &px) }
     };
     let (w, h, mut shapes) = trace::parse(&doc)?;
     trace::smooth(&mut shapes, w, h);
@@ -260,6 +261,7 @@ mod tests {
         assert!(p("a.png --sec -1").is_err());
         assert!(p("a.png --sec inf").is_err());
         assert!(p("a.png --sec nan").is_err());
+        assert_eq!(p("a.png --colors 1000").unwrap().colors, 256);
     }
 
     #[test]

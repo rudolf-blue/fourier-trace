@@ -14,7 +14,7 @@ fn hex(c: Rgb) -> String {
     format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
 }
 
-pub fn vectorize(q: &Quant) -> String {
+pub fn vectorize(q: &Quant, img: &[Rgb]) -> String {
     let (id, n) = comps(&q.lab, q.w, q.h);
     let mut px = vec![vec![]; n];
     for (i, &c) in id.iter().enumerate() {
@@ -26,7 +26,8 @@ pub fn vectorize(q: &Quant) -> String {
         .map(|ps| {
             let c = id[ps[0]];
             let paths = edge_loops(ps, &id, c, q.w, q.h).into_iter().map(|l| (l.iter().map(|p| (p.0 as f64, p.1 as f64)).collect(), true)).collect();
-            Shape { col: q.pal[q.lab[ps[0]] as usize], fill: true, paths }
+            let s = ps.iter().fold([0u64; 3], |s, &i| [0, 1, 2].map(|j| s[j] + img[i][j] as u64));
+            Shape { col: s.map(|v| (v / ps.len() as u64) as u8), fill: true, paths }
         })
         .collect();
     svg(q.w, q.h, None, &shapes, "", 1.0)
@@ -297,7 +298,8 @@ mod tests {
     }
 
     fn shapes(q: &Quant) -> Vec<Shape> {
-        let (w, h, mut s) = parse(&vectorize(q)).unwrap();
+        let px: Vec<Rgb> = q.lab.iter().map(|&l| q.pal[l as usize]).collect();
+        let (w, h, mut s) = parse(&vectorize(q, &px)).unwrap();
         smooth(&mut s, w, h);
         s
     }
@@ -311,6 +313,14 @@ mod tests {
         a.sort_by(f64::total_cmp);
         assert!((a[0] + 100.0).abs() < 3.0 && (a[1] - 400.0).abs() < 1e-9, "{a:?}");
         assert!((area(&rs[1].paths[0].0) - 100.0).abs() < 3.0);
+    }
+
+    #[test]
+    fn own_average_colour() {
+        let q = Quant { w: 4, h: 2, pal: vec![[0; 3]], lab: vec![0; 8] };
+        let px = [[10, 20, 30], [30, 40, 50]].repeat(4);
+        let (_, _, s) = parse(&vectorize(&q, &px)).unwrap();
+        assert_eq!(s[0].col, [20, 30, 40]);
     }
 
     #[test]

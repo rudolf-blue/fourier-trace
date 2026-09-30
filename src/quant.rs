@@ -209,6 +209,14 @@ mod tests {
     }
 
     #[test]
+    fn all_256_labels() {
+        let img: Vec<Rgb> = (0..256 * 4).map(|i| [(i % 256) as u8, (i / 256 * 60) as u8, 0]).collect();
+        let q = quantize(&img, 256, 4, 256, 1);
+        assert_eq!(q.pal.len(), 256);
+        assert!(q.lab.contains(&255));
+    }
+
+    #[test]
     fn more_clusters_than_colors() {
         let q = quantize(&halves(20, 20), 20, 20, 8, 1);
         assert_eq!(q.pal[q.lab[0] as usize], [255, 0, 0]);

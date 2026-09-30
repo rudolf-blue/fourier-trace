@@ -410,7 +410,8 @@ mod tests {
             })
             .collect();
         let q = Quant { w: 40, h: 30, pal: vec![[10, 0, 0], [0, 10, 0], [0, 0, 10], [9, 9, 9]], lab };
-        let (w, h, mut sh) = parse(&vectorize(&q)).unwrap();
+        let px: Vec<crate::Rgb> = q.lab.iter().map(|&l| q.pal[l as usize]).collect();
+        let (w, h, mut sh) = parse(&vectorize(&q, &px)).unwrap();
         smooth(&mut sh, w, h);
         let mut a = build(w, h, &sh, 8, 4, 64);
         a.th.bg = [255, 0, 255];
