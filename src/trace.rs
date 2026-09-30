@@ -273,19 +273,19 @@ pub fn resample(l: &[Pt], m: usize) -> Vec<Pt> {
     out
 }
 
-pub fn area(l: &[Pt]) -> f64 {
-    (0..l.len())
-        .map(|i| {
-            let (a, b) = (l[i], l[(i + 1) % l.len()]);
-            a.0 * b.1 - b.0 * a.1
-        })
-        .sum::<f64>()
-        / 2.0
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn area(l: &[Pt]) -> f64 {
+        (0..l.len())
+            .map(|i| {
+                let (a, b) = (l[i], l[(i + 1) % l.len()]);
+                a.0 * b.1 - b.0 * a.1
+            })
+            .sum::<f64>()
+            / 2.0
+    }
 
     fn square() -> Quant {
         let lab = (0..400)

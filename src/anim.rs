@@ -112,10 +112,7 @@ impl Anim {
     }
 
     pub fn loops(&self, r: usize) -> Vec<&[Pt]> {
-        match self.sh.get(r) {
-            Some(s) if !s.is_empty() => s.iter().map(|l| l.as_slice()).collect(),
-            _ => self.tr.iter().filter(|x| x.reg == r).map(|x| x.pts.as_slice()).collect(),
-        }
+        self.sh.get(r).map_or(vec![], |s| s.iter().map(|l| l.as_slice()).collect())
     }
 }
 

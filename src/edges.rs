@@ -103,6 +103,11 @@ pub fn ink(c: [f64; 3]) -> Rgb {
     c.map(|v| (v / 51.0).round().min(5.0) as u8 * 51)
 }
 
+// every colour ink can return
+pub fn inks() -> Vec<Rgb> {
+    (0..216u16).map(|i| [i / 36, i / 6 % 6, i % 6].map(|v| (v * 51) as u8)).collect()
+}
+
 fn nbs(i: usize, w: usize, h: usize) -> impl Iterator<Item = usize> {
     let (x, y) = ((i % w) as i64, (i / w) as i64);
     [(0, -1), (1, 0), (0, 1), (-1, 0), (1, -1), (1, 1), (-1, 1), (-1, -1)]

@@ -23,7 +23,7 @@ struct Args {
 }
 
 const USAGE: &str = "usage: fourier-trace IMAGE|SVG|VIDEO [-o out.html|.svg|.gif|.mp4] [--window|--tui] [--lines]
-  --colors N (8)   --min-area A (32)  --circles K (64)  --par P (8)
+  --colors N (8, max 256)  --min-area A (32)  --circles K (64)  --par P (8)
   --pts M (256)    --max PX (600)     --size PX (480)   --fps F (25)  --sec S (3)
   --lines: line art from the image's edges; --blur S (2) --edges F (0.25)
            defaults become --pts 2048 --circles 400 --max 2048 --min-area 20";
@@ -139,8 +139,7 @@ fn clip(a: &Args) -> Result<(), String> {
     let th = raster::NIGHT;
     let mut im = raster::Aa::new(ow, oh, th.bg, video::lw(ow, oh));
     let mut sk = if o.ends_with(".gif") {
-        let inks: Vec<Rgb> = (0..216u16).map(|i| [i / 36, i / 6 % 6, i % 6].map(|v| (v * 51) as u8)).collect();
-        video::Sink::gif(BufWriter::new(std::fs::File::create(o).map_err(e)?), ow, oh, video::palette(th, &inks)).map_err(e)?
+        video::Sink::gif(BufWriter::new(std::fs::File::create(o).map_err(e)?), ow, oh, video::palette(th, &edges::inks())).map_err(e)?
     } else {
         video::mp4_sink(o, ow, oh, fps, false).map_err(e)?
     };
