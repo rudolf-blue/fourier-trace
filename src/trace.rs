@@ -1,4 +1,4 @@
-use crate::quant::{comps, Quant};
+use crate::quant::{comps, from_oklab, oklab, Quant};
 use crate::{Pt, Rgb};
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -26,8 +26,11 @@ pub fn vectorize(q: &Quant, img: &[Rgb]) -> String {
         .map(|ps| {
             let c = id[ps[0]];
             let paths = edge_loops(ps, &id, c, q.w, q.h).into_iter().map(|l| (l.iter().map(|p| (p.0 as f64, p.1 as f64)).collect(), true)).collect();
-            let s = ps.iter().fold([0u64; 3], |s, &i| [0, 1, 2].map(|j| s[j] + img[i][j] as u64));
-            Shape { col: s.map(|v| (v / ps.len() as u64) as u8), fill: true, paths }
+            let s = ps.iter().fold([0f64; 3], |s, &i| {
+                let o = oklab(img[i]);
+                [0, 1, 2].map(|j| s[j] + o[j] as f64)
+            });
+            Shape { col: from_oklab(s.map(|v| (v / ps.len() as f64) as f32)), fill: true, paths }
         })
         .collect();
     svg(q.w, q.h, None, &shapes, "", 1.0)

@@ -51,6 +51,22 @@ pub fn oklab(p: Rgb) -> [f32; 3] {
     ]
 }
 
+#[allow(clippy::excessive_precision)]
+pub fn from_oklab(c: [f32; 3]) -> Rgb {
+    let l = (c[0] + 0.3963377774 * c[1] + 0.2158037573 * c[2]).powi(3);
+    let m = (c[0] - 0.1055613458 * c[1] - 0.0638541728 * c[2]).powi(3);
+    let s = (c[0] - 0.0894841775 * c[1] - 1.2914855480 * c[2]).powi(3);
+    let g = |v: f32| {
+        let v = v.clamp(0.0, 1.0);
+        ((if v <= 0.0031308 { 12.92 * v } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }) * 255.0).round() as u8
+    };
+    [
+        g(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s),
+        g(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s),
+        g(-0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s),
+    ]
+}
+
 fn d2(a: &[f32; 3], b: &[f32; 3]) -> f32 {
     (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)
 }
@@ -214,6 +230,14 @@ mod tests {
         let q = quantize(&img, 256, 4, 256, 1);
         assert_eq!(q.pal.len(), 256);
         assert!(q.lab.contains(&255));
+    }
+
+    #[test]
+    fn oklab_round_trip() {
+        for c in [[0, 0, 0], [255, 255, 255], [200, 30, 30], [12, 180, 90], [40, 60, 250], [128, 128, 128]] {
+            let r = from_oklab(oklab(c));
+            assert!((0..3).all(|j| (r[j] as i32 - c[j] as i32).abs() <= 1), "{c:?} -> {r:?}");
+        }
     }
 
     #[test]
