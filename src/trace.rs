@@ -145,66 +145,72 @@ fn path(d: &str, o: Pt) -> Result<Vec<(Vec<Pt>, bool)>, String> {
     Ok(out)
 }
 
-type K = (i64, i64);
-
 pub fn smooth(shapes: &mut [Shape], w: usize, h: usize) {
     let key = |p: Pt| ((p.0 * 1024.0).round() as i64, (p.1 * 1024.0).round() as i64);
-    let mut ks: Vec<Vec<(Vec<K>, bool)>> = shapes.iter().map(|s| s.paths.iter().map(|(l, c)| (l.iter().map(|&p| key(p)).collect(), *c)).collect()).collect();
-    let mut pos: HashMap<K, Pt> = shapes.iter().flat_map(|s| &s.paths).flat_map(|(l, _)| l.iter().map(|&p| (key(p), p))).collect();
+    let mut ix: HashMap<(i64, i64), u32> = HashMap::new();
+    let mut pos: Vec<Pt> = vec![];
+    let mut ks: Vec<Vec<(Vec<u32>, bool)>> = vec![];
+    for sh in shapes.iter() {
+        let mut v = vec![];
+        for (l, closed) in &sh.paths {
+            v.push((l.iter().map(|&p| *ix.entry(key(p)).or_insert_with(|| (pos.push(p), pos.len() as u32 - 1).1)).collect(), *closed));
+        }
+        ks.push(v);
+    }
     let (w, h) = (w as f64, h as f64);
     relax(&ks, &mut pos, w, h);
-    let mut half = HashMap::new();
+    // one shared midpoint per edge
+    let mut mid: HashMap<(u32, u32), u32> = HashMap::new();
     for (l, closed) in ks.iter_mut().flatten() {
         let n = l.len();
-        let mut v = vec![];
+        let mut v = Vec::with_capacity(2 * n);
         for i in 0..n {
-            let a = (l[i].0 * 2, l[i].1 * 2);
-            v.push(a);
-            half.insert(a, pos[&l[i]]);
+            v.push(l[i]);
             if *closed || i + 1 < n {
-                let (p, q) = (pos[&l[i]], pos[&l[(i + 1) % n]]);
-                half.insert((l[i].0 + l[(i + 1) % n].0, l[i].1 + l[(i + 1) % n].1), ((p.0 + q.0) / 2.0, (p.1 + q.1) / 2.0));
-                v.push((l[i].0 + l[(i + 1) % n].0, l[i].1 + l[(i + 1) % n].1));
+                let (a, b) = (l[i], l[(i + 1) % n]);
+                v.push(*mid.entry((a.min(b), a.max(b))).or_insert_with(|| {
+                    let (p, q) = (pos[a as usize], pos[b as usize]);
+                    pos.push(((p.0 + q.0) / 2.0, (p.1 + q.1) / 2.0));
+                    pos.len() as u32 - 1
+                }));
             }
         }
         *l = v;
     }
-    relax(&ks, &mut half, w, h);
+    relax(&ks, &mut pos, w, h);
     for (sh, k) in shapes.iter_mut().zip(&ks) {
-        sh.paths = k.iter().map(|(l, c)| (l.iter().map(|q| half[q]).collect(), *c)).collect();
+        sh.paths = k.iter().map(|(l, c)| (l.iter().map(|&i| pos[i as usize]).collect(), *c)).collect();
     }
 }
 
-fn relax(ks: &[Vec<(Vec<K>, bool)>], pos: &mut HashMap<K, Pt>, w: f64, h: f64) {
-    let mut nb: HashMap<K, Vec<K>> = HashMap::new();
+fn relax(ks: &[Vec<(Vec<u32>, bool)>], pos: &mut [Pt], w: f64, h: f64) {
+    let mut nb: Vec<Vec<u32>> = vec![vec![]; pos.len()];
     for (l, closed) in ks.iter().flatten() {
         let n = l.len();
         for i in 0..n {
             if *closed || i + 1 < n {
                 let (a, b) = (l[i], l[(i + 1) % n]);
-                for (p, q) in [(a, b), (b, a)] {
-                    let e = nb.entry(p).or_default();
-                    if p != q && !e.contains(&q) {
-                        e.push(q);
-                    }
+                if a != b && !nb[a as usize].contains(&b) {
+                    nb[a as usize].push(b);
+                    nb[b as usize].push(a);
                 }
             }
         }
     }
+    let mut next = pos.to_vec();
     for k in [0.5, -0.53].repeat(4) {
-        let next: Vec<(K, Pt)> = nb
-            .iter()
-            .filter(|(_, ns)| ns.len() > 1)
-            .map(|(v, ns)| {
-                let p = pos[v];
-                let m = ns.iter().fold((0.0, 0.0), |s, q| (s.0 + pos[q].0, s.1 + pos[q].1));
-                let (mx, my) = (m.0 / ns.len() as f64, m.1 / ns.len() as f64);
-                let fx = p.0 <= 0.0 || p.0 >= w;
-                let fy = p.1 <= 0.0 || p.1 >= h;
-                (*v, (if fx { p.0 } else { p.0 + k * (mx - p.0) }, if fy { p.1 } else { p.1 + k * (my - p.1) }))
-            })
-            .collect();
-        pos.extend(next);
+        for (v, ns) in nb.iter().enumerate() {
+            if ns.len() < 2 {
+                continue;
+            }
+            let p = pos[v];
+            let m = ns.iter().fold((0.0, 0.0), |s, &q| (s.0 + pos[q as usize].0, s.1 + pos[q as usize].1));
+            let (mx, my) = (m.0 / ns.len() as f64, m.1 / ns.len() as f64);
+            let fx = p.0 <= 0.0 || p.0 >= w;
+            let fy = p.1 <= 0.0 || p.1 >= h;
+            next[v] = (if fx { p.0 } else { p.0 + k * (mx - p.0) }, if fy { p.1 } else { p.1 + k * (my - p.1) });
+        }
+        pos.copy_from_slice(&next);
     }
 }
 

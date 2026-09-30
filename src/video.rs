@@ -63,7 +63,7 @@ fn nearest(pal: &[Rgb], c: Rgb) -> u8 {
 }
 
 pub enum Sink<W: Write> {
-    Gif { g: Gif<W>, pal: Vec<Rgb>, idx: HashMap<Rgb, u8>, prev: Vec<u8>, w: usize },
+    Gif { g: Gif<W>, pal: Vec<Rgb>, idx: HashMap<Rgb, u8>, prev: Vec<u8>, last: Vec<Rgb>, w: usize },
     Mp4 { ff: Child, fps: f64 },
 }
 
@@ -71,13 +71,18 @@ impl<W: Write> Sink<W> {
     pub fn gif(out: W, w: usize, h: usize, pal: Vec<Rgb>) -> io::Result<Self> {
         let mut p = pal.clone();
         p.push([0; 3]);
-        Ok(Sink::Gif { g: Gif::new(out, w as u16, h as u16, &p)?, pal, idx: HashMap::new(), prev: vec![], w })
+        Ok(Sink::Gif { g: Gif::new(out, w as u16, h as u16, &p)?, pal, idx: HashMap::new(), prev: vec![], last: vec![], w })
     }
 
     pub fn put(&mut self, im: &Img, sec: f64) -> io::Result<()> {
         match self {
-            Sink::Gif { g, pal, idx, prev, w } => {
-                let px: Vec<u8> = im.px.iter().map(|&c| *idx.entry(c).or_insert_with(|| nearest(pal, c))).collect();
+            Sink::Gif { g, pal, idx, prev, last, w } => {
+                let px: Vec<u8> = if last.is_empty() {
+                    im.px.iter().map(|&c| *idx.entry(c).or_insert_with(|| nearest(pal, c))).collect()
+                } else {
+                    im.px.iter().zip(last.iter()).zip(prev.iter()).map(|((&c, &l), &p)| if c == l { p } else { *idx.entry(c).or_insert_with(|| nearest(pal, c)) }).collect()
+                };
+                last.clone_from(&im.px);
                 let d = (sec * 100.0).round().max(2.0) as u16;
                 if prev.is_empty() {
                     g.frame(&px, d)?;

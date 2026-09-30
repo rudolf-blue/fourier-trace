@@ -6,6 +6,7 @@ pub struct Gif<W: Write> {
     width: u16,
     height: u16,
     bits: u8,
+    dict: Dict,
 }
 
 impl<W: Write> Gif<W> {
@@ -21,7 +22,7 @@ impl<W: Write> Gif<W> {
         w.write_all(&[0x21, 0xFF, 11])?;
         w.write_all(b"NETSCAPE2.0")?;
         w.write_all(&[3, 1, 0, 0, 0])?;
-        Ok(Gif { w, width, height, bits })
+        Ok(Gif { w, width, height, bits, dict: Dict { e: vec![0; 4096 * 256], gen: 1 } })
     }
 
     pub fn frame(&mut self, px: &[u8], delay: u16) -> io::Result<()> {
@@ -38,7 +39,7 @@ impl<W: Write> Gif<W> {
         self.w.write_all(&[0])?;
         let min = self.bits.max(2);
         self.w.write_all(&[min])?;
-        for c in lzw(px, min).chunks(255) {
+        for c in lzw(px, min, &mut self.dict).chunks(255) {
             self.w.write_all(&[c.len() as u8])?;
             self.w.write_all(c)?;
         }
@@ -70,15 +71,35 @@ impl Bits {
     }
 }
 
-fn lzw(px: &[u8], min: u8) -> Vec<u8> {
+struct Dict {
+    e: Vec<u32>,
+    gen: u32,
+}
+
+impl Dict {
+    fn get(&self, i: usize) -> u16 {
+        if self.e[i] >> 16 == self.gen { self.e[i] as u16 } else { 0 }
+    }
+
+    fn clear(&mut self) {
+        self.gen += 1;
+        if self.gen == 1 << 16 {
+            self.e.fill(0);
+            self.gen = 1;
+        }
+    }
+}
+
+fn lzw(px: &[u8], min: u8, dict: &mut Dict) -> Vec<u8> {
     let clear = 1u16 << min;
     let mut b = Bits { out: vec![], acc: 0, n: 0 };
-    let mut dict = vec![0u16; 4096 * 256];
+    dict.clear();
     let (mut size, mut next) = (min as u32 + 1, clear + 2);
     b.put(clear, size);
     let mut cur = px[0] as u16;
     for &p in &px[1..] {
-        let c = dict[cur as usize * 256 + p as usize];
+        let k = cur as usize * 256 + p as usize;
+        let c = dict.get(k);
         if c != 0 {
             cur = c;
             continue;
@@ -86,11 +107,11 @@ fn lzw(px: &[u8], min: u8) -> Vec<u8> {
         b.put(cur, size);
         if next == 4096 {
             b.put(clear, size);
-            dict.fill(0);
+            dict.clear();
             size = min as u32 + 1;
             next = clear + 2;
         } else {
-            dict[cur as usize * 256 + p as usize] = next;
+            dict.e[k] = dict.gen << 16 | next as u32;
             if next == 1 << size {
                 size += 1;
             }

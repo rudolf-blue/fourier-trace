@@ -152,48 +152,62 @@ fn chains(m: &[bool], w: usize, h: usize) -> Vec<Vec<usize>> {
 }
 
 fn join(mut cs: Vec<Vec<usize>>, w: usize, g: i64) -> Vec<(Vec<usize>, bool)> {
+    type P = (i64, i64);
     let xy = |i: usize| ((i % w) as i64, (i / w) as i64);
     let tip = |c: &[usize], end: bool| {
         let (a, b) = if end { (c[c.len() - 1], c[c.len().saturating_sub(4)]) } else { (c[0], c[3.min(c.len() - 1)]) };
         let (p, q) = (xy(a), xy(b));
         (p, (p.0 - q.0, p.1 - q.1))
     };
-    let mut closed = vec![false; cs.len()];
-    loop {
-        let mut best = None;
-        let live: Vec<usize> = (0..cs.len()).filter(|&i| !cs[i].is_empty() && !closed[i]).collect();
-        let mut ends = std::collections::HashMap::new();
-        for &i in &live {
-            for e in [false, true] {
-                ends.insert(tip(&cs[i], e).0, (i, e));
+    let mut ends: std::collections::HashMap<P, Vec<(usize, bool)>> = std::collections::HashMap::new();
+    let put = |ends: &mut std::collections::HashMap<P, Vec<(usize, bool)>>, c: &[usize], i: usize, add: bool| {
+        for e in [false, true] {
+            let v = ends.entry(tip(c, e).0).or_default();
+            if add {
+                v.push((i, e));
+            } else {
+                v.retain(|x| x.0 != i);
             }
         }
-        'find: for &i in &live {
-            for e in [false, true] {
-                let (p, d) = tip(&cs[i], e);
-                for dy in -g..=g {
-                    for dx in -g..=g {
-                        let Some(&(j, f)) = ends.get(&(p.0 + dx, p.1 + dy)) else { continue };
-                        if (j, f) == (i, e) || (dx, dy) == (0, 0) && i != j || dx * dx + dy * dy > g * g {
+    };
+    for (i, c) in cs.iter().enumerate() {
+        put(&mut ends, c, i, true);
+    }
+    let mut closed = vec![false; cs.len()];
+    let mut todo: Vec<usize> = (0..cs.len()).rev().collect();
+    while let Some(i) = todo.pop() {
+        if cs[i].is_empty() || closed[i] {
+            continue;
+        }
+        let mut hit = None;
+        'find: for e in [false, true] {
+            let (p, d) = tip(&cs[i], e);
+            for dy in -g..=g {
+                for dx in -g..=g {
+                    if dx * dx + dy * dy > g * g {
+                        continue;
+                    }
+                    for &(j, f) in ends.get(&(p.0 + dx, p.1 + dy)).into_iter().flatten() {
+                        if (j, f) == (i, e) || (dx, dy) == (0, 0) && i != j {
                             continue;
                         }
-                        let (_, d2) = tip(&cs[j], f);
-                        if d.0 * dx + d.1 * dy >= 0 && -(d2.0 * dx + d2.1 * dy) >= 0 {
-                            best = Some((i, e, j, f));
+                        let d2 = tip(&cs[j], f).1;
+                        // a chain meeting itself closes only if long enough
+                        if d.0 * dx + d.1 * dy >= 0 && d2.0 * dx + d2.1 * dy <= 0 && (i != j || cs[i].len() >= 8) {
+                            hit = Some((e, j, f));
                             break 'find;
                         }
                     }
                 }
             }
         }
-        let Some((i, e, j, f)) = best else { break };
+        let Some((e, j, f)) = hit else { continue };
+        put(&mut ends, &cs[i], i, false);
         if i == j {
-            closed[i] = cs[i].len() >= 8;
-            if !closed[i] {
-                break;
-            }
+            closed[i] = true;
             continue;
         }
+        put(&mut ends, &cs[j], j, false);
         let (mut a, mut b) = (std::mem::take(&mut cs[i]), std::mem::take(&mut cs[j]));
         if !e {
             a.reverse();
@@ -202,14 +216,20 @@ fn join(mut cs: Vec<Vec<usize>>, w: usize, g: i64) -> Vec<(Vec<usize>, bool)> {
             b.reverse();
         }
         a.extend(b);
+        put(&mut ends, &a, i, true);
         cs[i] = a;
+        todo.push(i);
     }
     // loops the walk already closed
-    cs.into_iter().zip(closed).filter(|(c, _)| !c.is_empty()).map(|(c, k)| {
-        let (p, q) = (xy(c[0]), xy(c[c.len() - 1]));
-        let k = k || c.len() >= 8 && (p.0 - q.0).abs() <= 1 && (p.1 - q.1).abs() <= 1;
-        (c, k)
-    }).collect()
+    cs.into_iter()
+        .zip(closed)
+        .filter(|(c, _)| !c.is_empty())
+        .map(|(c, k)| {
+            let (p, q) = (xy(c[0]), xy(c[c.len() - 1]));
+            let k = k || c.len() >= 8 && (p.0 - q.0).abs() <= 1 && (p.1 - q.1).abs() <= 1;
+            (c, k)
+        })
+        .collect()
 }
 
 pub fn vectorize(px: &[Rgb], w: usize, h: usize, sigma: f64, frac: f64, min: usize) -> String {
