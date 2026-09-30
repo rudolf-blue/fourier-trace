@@ -20,25 +20,23 @@ pub struct Canvas {
     pub dots: Vec<u8>,
     pub fg: Vec<Rgb>,
     pub bg: Img,
+    base: Rgb,
 }
 
 impl Canvas {
     pub fn new(cw: usize, ch: usize, ox: f64, oy: f64, bg: Rgb) -> Canvas {
-        Canvas { cw, ch, ox, oy, dots: vec![0; cw * ch], fg: vec![[255; 3]; cw * ch], bg: Img::new(cw * 2, ch * 4, bg) }
+        Canvas { cw, ch, ox, oy, dots: vec![0; cw * ch], fg: vec![[255; 3]; cw * ch], bg: Img::new(cw * 2, ch * 4, bg), base: bg }
     }
 
     pub fn cell(&self, i: usize) -> (Rgb, Rgb, u8) {
+        if self.dots[i] != 0 {
+            return (self.base, self.fg[i], self.dots[i]);
+        }
         let (x, y) = (i % self.cw * 2, i / self.cw * 4);
         let px: Vec<Rgb> = (0..8).map(|k| self.bg.px[(y + k / 2) * self.bg.w + x + k % 2]).collect();
-        let count = |c: &Rgb| px.iter().filter(|p| *p == c).count();
-        let m1 = *px.iter().max_by_key(|c| count(c)).unwrap();
-        if self.dots[i] != 0 {
-            return (m1, self.fg[i], self.dots[i]);
-        }
-        let Some(&m2) = px.iter().filter(|&&c| c != m1).max_by_key(|c| count(c)) else { return (m1, m1, 0) };
-        let d = |a: Rgb, b: Rgb| (0..3).map(|j| (a[j] as i32 - b[j] as i32).pow(2)).sum::<i32>();
-        let bits = (0..8).filter(|&k| d(px[k], m2) < d(px[k], m1)).fold(0, |b, k| b | BITS[k / 2][k % 2]);
-        (m1, m2, bits)
+        let on: Vec<usize> = (0..8).filter(|&k| px[k] != self.base).collect();
+        let Some(m) = on.iter().map(|&k| px[k]).max_by_key(|c| on.iter().filter(|&&k| px[k] == *c).count()) else { return (self.base, self.base, 0) };
+        (self.base, m, on.iter().filter(|&&k| px[k] == m).fold(0, |b, &k| b | BITS[k / 2][k % 2]))
     }
 }
 
@@ -158,15 +156,15 @@ mod tests {
     }
 
     #[test]
-    fn solid_inside_dots_on_edges() {
+    fn fills_are_dots() {
         let mut c = Canvas::new(4, 2, 0.0, 0.0, [0; 3]);
         c.fill(&[vec![(0.0, 0.0), (8.0, 0.0), (8.0, 8.0), (0.0, 8.0)]], [7; 3]);
-        assert!((0..8).all(|i| c.cell(i) == ([7; 3], [7; 3], 0)));
+        assert!((0..8).all(|i| c.cell(i) == ([0; 3], [7; 3], 0xff)));
         let mut c = Canvas::new(4, 2, 0.0, 0.0, [0; 3]);
         c.fill(&[vec![(0.0, 0.0), (2.0, 0.0), (2.0, 1.0), (1.0, 1.0), (1.0, 4.0), (0.0, 4.0)]], [9; 3]);
-        let (b, f, bits) = c.cell(0);
-        assert_eq!((b, f), ([9; 3], [0; 3]));
-        assert_eq!(bits, 0x10 | 0x20 | 0x80);
+        assert_eq!(c.cell(0), ([0; 3], [9; 3], 0x01 | 0x02 | 0x04 | 0x40 | 0x08));
+        c.fill(&[vec![(1.0, 1.0), (2.0, 1.0), (2.0, 4.0), (1.0, 4.0)]], [5; 3]);
+        assert_eq!(c.cell(0), ([0; 3], [9; 3], 0x01 | 0x02 | 0x04 | 0x40 | 0x08));
     }
 
     #[test]
