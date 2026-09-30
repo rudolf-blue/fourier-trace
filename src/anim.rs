@@ -105,7 +105,11 @@ impl Anim {
     pub fn shapes(&self) -> Vec<Shape> {
         (0..self.col.len())
             .map(|r| {
-                let paths = if self.keep { self.tr.iter().filter(|t| t.reg == r).map(|t| (t.pts.clone(), t.span == 1.0)).collect() } else { self.loops(r).iter().map(|l| (l.to_vec(), true)).collect() };
+                let paths = if self.keep {
+                    self.tr.iter().filter(|t| t.reg == r).map(|t| (t.pts.clone(), t.span == 1.0)).collect()
+                } else {
+                    self.loops(r).iter().map(|l| (l.to_vec(), true)).collect()
+                };
                 Shape { col: self.col[r], fill: !self.keep, paths }
             })
             .collect()

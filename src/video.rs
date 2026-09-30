@@ -80,7 +80,8 @@ impl<W: Write> Sink<W> {
                 let px: Vec<u8> = if last.is_empty() {
                     im.px.iter().map(|&c| *idx.entry(c).or_insert_with(|| nearest(pal, c))).collect()
                 } else {
-                    im.px.iter().zip(last.iter()).zip(prev.iter()).map(|((&c, &l), &p)| if c == l { p } else { *idx.entry(c).or_insert_with(|| nearest(pal, c)) }).collect()
+                    let mut look = |c: Rgb| *idx.entry(c).or_insert_with(|| nearest(pal, c));
+                    im.px.iter().zip(last.iter()).zip(prev.iter()).map(|((&c, &l), &p)| if c == l { p } else { look(c) }).collect()
                 };
                 last.clone_from(&im.px);
                 let d = (sec * 100.0).round().max(2.0) as u16;

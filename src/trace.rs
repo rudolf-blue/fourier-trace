@@ -75,7 +75,8 @@ fn color(v: &str) -> Option<Rgb> {
 }
 
 pub fn parse(s: &str) -> Result<(usize, usize, Vec<Shape>), String> {
-    let vb: Vec<f64> = s.split_once("viewBox=\"").and_then(|x| x.1.split('"').next()).ok_or("svg: no viewBox")?.split([' ', ',']).filter_map(|x| x.parse().ok()).collect();
+    let vb = s.split_once("viewBox=\"").and_then(|x| x.1.split('"').next()).ok_or("svg: no viewBox")?;
+    let vb: Vec<f64> = vb.split([' ', ',']).filter_map(|x| x.parse().ok()).collect();
     if vb.len() != 4 || vb[2] < 1.0 || vb[3] < 1.0 {
         return Err("svg: bad viewBox".into());
     }
@@ -153,7 +154,14 @@ pub fn smooth(shapes: &mut [Shape], w: usize, h: usize) {
     for sh in shapes.iter() {
         let mut v = vec![];
         for (l, closed) in &sh.paths {
-            v.push((l.iter().map(|&p| *ix.entry(key(p)).or_insert_with(|| (pos.push(p), pos.len() as u32 - 1).1)).collect(), *closed));
+            let mut k = Vec::with_capacity(l.len());
+            for &p in l {
+                k.push(*ix.entry(key(p)).or_insert_with(|| {
+                    pos.push(p);
+                    pos.len() as u32 - 1
+                }));
+            }
+            v.push((k, *closed));
         }
         ks.push(v);
     }
