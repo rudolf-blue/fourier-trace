@@ -124,9 +124,9 @@ mod tests {
         let x: Vec<C> = (0..16).map(|i| C((i as f64 * 0.7).sin(), (i as f64 * 1.3).cos())).collect();
         let mut y = x.clone();
         fft(&mut y);
-        for k in 0..16 {
+        for (k, &yk) in y.iter().enumerate() {
             let d = (0..16).fold(C(0.0, 0.0), |s, j| s + x[j] * C::cis(-2.0 * PI * (j * k) as f64 / 16.0));
-            assert!((d - y[k]).abs() < 1e-9);
+            assert!((d - yk).abs() < 1e-9);
         }
     }
 

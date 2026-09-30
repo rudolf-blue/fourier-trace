@@ -38,6 +38,7 @@ fn lin(c: u8) -> f32 {
     if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
 }
 
+#[allow(clippy::excessive_precision)]
 pub fn oklab(p: Rgb) -> [f32; 3] {
     let (r, g, b) = (lin(p[0]), lin(p[1]), lin(p[2]));
     let l = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b).cbrt();
@@ -150,7 +151,7 @@ fn despeck(lab: &mut [u8], w: usize, h: usize, min: usize) {
             }
             for j in nb(i, w, h) {
                 let s = size[id[j] as usize];
-                if id[j] as usize != c && to[c].map_or(true, |(b, _)| s > b) {
+                if id[j] as usize != c && to[c].is_none_or(|(b, _)| s > b) {
                     to[c] = Some((s, lab[j]));
                 }
             }
@@ -186,7 +187,7 @@ pub fn quantize(img: &[Rgb], w: usize, h: usize, k: usize, min_area: usize) -> Q
     }
     let pal = sum
         .iter()
-        .map(|s| if s[3] == 0 { [0; 3] } else { [(s[0] / s[3]) as u8, (s[1] / s[3]) as u8, (s[2] / s[3]) as u8] })
+        .map(|s| [0, 1, 2].map(|c| s[c].checked_div(s[3]).unwrap_or(0) as u8))
         .collect();
     Quant { w, h, pal, lab }
 }
