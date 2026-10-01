@@ -2,8 +2,7 @@ use crate::anim::Anim;
 use crate::trace;
 
 pub fn svg(a: &Anim) -> String {
-    let sw = if a.keep { a.w.max(a.h) as f64 / 800.0 } else { 0.5 };
-    trace::svg(a.w, a.h, Some(a.th.bg), &a.src, "", sw, true)
+    trace::svg(a.w, a.h, Some(a.th.bg), &a.src, "", (a.w.max(a.h) as f64 / 800.0).max(0.5), true)
 }
 
 #[cfg(feature = "cli")]

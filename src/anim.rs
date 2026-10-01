@@ -50,7 +50,7 @@ pub fn build(w: usize, h: usize, shapes: &[Shape], k: usize, par: usize, m: usiz
             items.push((r, resample(&l, n), if *closed { 1.0 } else { 0.5 }));
         }
     }
-    let keep = shapes.iter().any(|s| !s.fill);
+    let keep = !shapes.is_empty() && shapes.iter().all(|s| !s.fill);
     let len: Vec<f64> = items.iter().map(|x| perim(&x.1) * x.2).collect();
     let mut ps = len.clone();
     ps.sort_by(f64::total_cmp);
@@ -80,14 +80,11 @@ fn jitter(i: usize) -> f64 {
 
 impl Anim {
     pub fn frame(&self, t: f64) -> Frame {
-        let mut f = Frame::default();
-        if !self.keep {
-            f.fills = (0..self.done.len()).filter(|&r| self.done[r] <= t).collect();
-        }
+        let mut f = Frame { fills: (0..self.done.len()).filter(|&r| self.done[r] <= t && !self.stroke(r)).collect(), ..Default::default() };
         for (i, tr) in self.tr.iter().enumerate() {
             if tr.start <= t && t < tr.end() {
                 f.active.push((i, (t - tr.start) / tr.dur));
-            } else if tr.end() <= t && (self.keep || self.done[tr.reg] > t) {
+            } else if tr.end() <= t && (self.stroke(tr.reg) || self.done[tr.reg] > t) {
                 f.outlines.push(i);
             }
         }
@@ -96,9 +93,13 @@ impl Anim {
         f
     }
 
+    pub fn stroke(&self, r: usize) -> bool {
+        self.keep || self.src.get(r).is_some_and(|s| !s.fill)
+    }
+
     // color of trace i's outline
     pub fn ink(&self, i: usize) -> Rgb {
-        if self.keep { self.col[self.tr[i].reg] } else { self.th.pen }
+        if self.stroke(self.tr[i].reg) { self.col[self.tr[i].reg] } else { self.th.pen }
     }
 
     pub fn in_order(&mut self) {

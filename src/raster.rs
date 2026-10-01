@@ -224,14 +224,30 @@ fn at(v: Tf, q: &Pt) -> Pt {
     (q.0 * v[0] - v[1], q.1 * v[0] - v[2])
 }
 
-pub fn still(a: &Anim, f: &Frame, v: Tf, p: &mut impl Plot) {
-    if a.keep {
-        for &i in &f.outlines {
-            done(a, i, v, p);
+pub fn still(a: &Anim, t: f64, v: Tf, p: &mut impl Plot) {
+    for e in events(a).into_iter().take_while(|e| e.0 <= t) {
+        bake(a, e, v, p);
+    }
+}
+
+pub fn events(a: &Anim) -> Vec<(f64, usize, bool)> {
+    let mut e = vec![];
+    for r in 0..a.col.len() {
+        if a.stroke(r) {
+            e.extend(a.tr.iter().enumerate().filter(|(_, t)| t.reg == r).map(|(i, t)| (t.end(), i, true)));
+        } else {
+            e.push((a.done[r], r, false));
         }
     }
-    for &r in &f.fills {
-        paint(a, r, v, p);
+    e.sort_by(|x, y| x.0.total_cmp(&y.0));
+    e
+}
+
+fn bake(a: &Anim, e: (f64, usize, bool), v: Tf, p: &mut impl Plot) {
+    if e.2 {
+        done(a, e.1, v, p);
+    } else {
+        paint(a, e.1, v, p);
     }
 }
 
@@ -250,10 +266,8 @@ fn done(a: &Anim, i: usize, v: Tf, p: &mut impl Plot) {
 
 pub fn moving(a: &Anim, f: &Frame, v: Tf, p: &mut impl Plot) {
     let sc = |q: &Pt| at(v, q);
-    if !a.keep {
-        for &i in &f.outlines {
-            done(a, i, v, p);
-        }
+    for &i in f.outlines.iter().filter(|&&i| !a.stroke(a.tr[i].reg)) {
+        done(a, i, v, p);
     }
     for &(i, ph) in &f.active {
         let tr = &a.tr[i];
@@ -273,13 +287,12 @@ pub fn moving(a: &Anim, f: &Frame, v: Tf, p: &mut impl Plot) {
 }
 
 pub fn draw(a: &Anim, t: f64, v: Tf, p: &mut impl Plot) {
-    let f = a.frame(t);
-    still(a, &f, v, p);
-    moving(a, &f, v, p);
+    still(a, t, v, p);
+    moving(a, &a.frame(t), v, p);
 }
 
 pub struct Cache<P> {
-    ord: Vec<usize>,
+    ord: Vec<(f64, usize, bool)>,
     n: Option<usize>,
     v: Tf,
     base: P,
@@ -306,30 +319,21 @@ impl<P: Layer> Cache<P> {
     }
 
     pub fn render(&mut self, a: &Anim, t: f64, v: Tf, out: &mut P) {
-        let end = |i: usize| if a.keep { a.tr[i].end() } else { a.done[i] };
-        let n = if a.keep { a.tr.len() } else { a.done.len() };
-        if self.ord.len() != n || self.v != v {
+        if self.ord.len() != a.tr.len() + a.col.len() || self.v != v {
             self.v = v;
-            self.ord = (0..n).collect();
-            self.ord.sort_by(|&i, &j| end(i).total_cmp(&end(j)));
+            self.ord = events(a);
             self.n = None;
         }
-        let m = self.ord.partition_point(|&i| end(i) <= t);
-        match self.n {
-            Some(n) if n == m => {}
-            Some(n) if n < m => {
-                for &i in &self.ord[n..m] {
-                    if a.keep {
-                        done(a, i, v, &mut self.base);
-                    } else {
-                        paint(a, i, v, &mut self.base);
-                    }
-                }
-            }
+        let m = self.ord.partition_point(|e| e.0 <= t);
+        let from = match self.n {
+            Some(n) if n <= m => n,
             _ => {
                 self.base.clear(a.th.bg);
-                still(a, &a.frame(t), v, &mut self.base);
+                0
             }
+        };
+        for &e in &self.ord[from..m] {
+            bake(a, e, v, &mut self.base);
         }
         self.n = Some(m);
         out.copy(&self.base);
@@ -413,6 +417,26 @@ mod tests {
             draw(&a, a.len, [1.0, 0.0, 0.0], &mut full);
             assert!(out.im.px == full.im.px, "keep {keep}");
         }
+    }
+
+    #[test]
+    fn mixed_fills_and_strokes() {
+        let sq: Vec<Pt> = vec![(10.0, 10.0), (40.0, 10.0), (40.0, 40.0), (10.0, 40.0)];
+        let line: Vec<Pt> = (0..30).map(|i| (5.0 + i as f64 * 3.0, 70.0)).collect();
+        let sh = vec![Shape { col: [200, 0, 0], fill: true, paths: vec![(sq, true)] }, Shape { col: [0, 200, 0], fill: false, paths: vec![(line, false)] }];
+        let a = build(100, 100, &sh, 64, 1, 256);
+        assert!(!a.keep && !a.stroke(0) && a.stroke(1));
+        let mut c = Cache::new(Aa::new(100, 100, a.th.bg, 1.0));
+        let mut out = Aa::new(100, 100, a.th.bg, 1.0);
+        for t in [0.5, a.tr[0].end(), a.len] {
+            c.render(&a, t, [1.0, 0.0, 0.0], &mut out);
+        }
+        let mut full = Aa::new(100, 100, a.th.bg, 1.0);
+        draw(&a, a.len, [1.0, 0.0, 0.0], &mut full);
+        assert!(out.im.px == full.im.px);
+        // the square is filled and the line stays drawn
+        assert_eq!(full.im.px[25 * 100 + 25], [200, 0, 0]);
+        assert!((68..72).map(|y| full.im.px[y * 100 + 50][1]).max().unwrap() > 90);
     }
 
     #[test]

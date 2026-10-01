@@ -154,7 +154,7 @@ fn clip(a: &Args) -> Result<(), String> {
         let mut an = anim::build(w, h, &sh, a.circles, 1, a.pts);
         an.th = th;
         im.im.px.fill(th.bg);
-        raster::still(&an, &an.frame(an.len), [s, 0.0, 0.0], im);
+        raster::still(&an, an.len, [s, 0.0, 0.0], im);
         Ok(im.im.clone())
     };
     let (t0, mut n) = (std::time::Instant::now(), 0);
@@ -203,7 +203,7 @@ fn run(a: &Args) -> Result<(), String> {
         trace::smooth(&mut shapes, w, h);
     }
     eprintln!("{} shapes, {} paths", shapes.len(), shapes.iter().map(|s| s.paths.len()).sum::<usize>());
-    let lines = shapes.iter().any(|s| !s.fill);
+    let lines = !shapes.is_empty() && shapes.iter().all(|s| !s.fill);
     let loops: usize = shapes.iter().map(|s| s.paths.len()).sum();
     let par = if a.set.iter().any(|s| s == "--par") { a.par } else { loops.div_ceil(15).max(8) };
     let mk = |k: usize| {

@@ -41,7 +41,7 @@ pub fn svg(w: usize, h: usize, bg: Option<Rgb>, shapes: &[Shape], extra: &str, s
     if let Some(c) = bg {
         write!(s, r#"<rect width="100%" height="100%" fill="{}"/>"#, hex(c)).unwrap();
     }
-    write!(s, r#"<g fill-rule="evenodd" stroke-linejoin="round" stroke-width="{sw}">"#).unwrap();
+    s.push_str(r#"<g fill-rule="evenodd" stroke-linejoin="round" stroke-width="0.5">"#);
     for sh in shapes {
         let mut pen = Pen { d: String::new(), cur: (0.0, 0.0), start: (0.0, 0.0) };
         for (l, closed) in &sh.paths {
@@ -58,8 +58,11 @@ pub fn svg(w: usize, h: usize, bg: Option<Rgb>, shapes: &[Shape], extra: &str, s
             }
         }
         let (c, d) = (hex(sh.col), pen.d);
-        let fill = if sh.fill { c.as_str() } else { "none" };
-        write!(s, r#"<path fill="{fill}" stroke="{c}" d="{d}"{extra}/>"#).unwrap();
+        if sh.fill {
+            write!(s, r#"<path fill="{c}" stroke="{c}" d="{d}"{extra}/>"#).unwrap();
+        } else {
+            write!(s, r#"<path fill="none" stroke="{c}" stroke-width="{sw}" d="{d}"{extra}/>"#).unwrap();
+        }
     }
     s + "</g></svg>"
 }
@@ -190,6 +193,9 @@ fn paint(v: &str, grads: &HashMap<String, Rgb>) -> Paint {
         ("blue", [0, 0, 255]), ("yellow", [255, 255, 0]), ("orange", [255, 165, 0]), ("purple", [128, 0, 128]),
         ("gray", [128; 3]), ("grey", [128; 3]), ("silver", [192; 3]), ("navy", [0, 0, 128]), ("teal", [0, 128, 128]),
         ("maroon", [128, 0, 0]), ("pink", [255, 192, 203]), ("brown", [165, 42, 42]), ("currentcolor", [0, 0, 0]),
+        ("gold", [255, 215, 0]), ("cyan", [0, 255, 255]), ("aqua", [0, 255, 255]), ("magenta", [255, 0, 255]), ("fuchsia", [255, 0, 255]),
+        ("olive", [128, 128, 0]), ("violet", [238, 130, 238]), ("indigo", [75, 0, 130]), ("crimson", [220, 20, 60]),
+        ("coral", [255, 127, 80]), ("salmon", [250, 128, 114]), ("tomato", [255, 99, 71]), ("skyblue", [135, 206, 235]),
     ];
     if v == "none" || v == "transparent" {
         return Some(None);
@@ -270,8 +276,6 @@ pub fn parse(s: &str) -> Result<(usize, usize, Vec<Shape>), String> {
     if vb.len() != 4 || vb[2] < 1.0 || vb[3] < 1.0 {
         return Err("svg: needs a viewBox or width and height".into());
     }
-    let mut stack: Vec<(Mat, Paint, Paint)> = vec![([1.0, 0.0, 0.0, 1.0, -vb[0], -vb[1]], None, None)];
-    let (mut out, mut skip) = (vec![], 0);
     // first stop colour of each gradient
     let mut grads = HashMap::new();
     let mut grad = None;
@@ -284,6 +288,42 @@ pub fn parse(s: &str) -> Result<(usize, usize, Vec<Shape>), String> {
             }
         }
     }
+    let mut ids = HashMap::new();
+    for (i, _) in s.match_indices('<') {
+        if let Some(id) = attr_raw(s[i + 1..].split('>').next().unwrap_or(""), "id") {
+            ids.insert(id.to_string(), element(s, i));
+        }
+    }
+    let mut out = vec![];
+    walk(s, ([1.0, 0.0, 0.0, 1.0, -vb[0], -vb[1]], None, None), &grads, &ids, &mut out, 0)?;
+    Ok((vb[2].ceil() as usize, vb[3].ceil() as usize, out))
+}
+
+fn element(s: &str, i: usize) -> &str {
+    let t = s[i + 1..].split('>').next().unwrap_or("");
+    let name = t.split(|c: char| c.is_whitespace() || c == '/').next().unwrap_or("");
+    let end = |k: usize, u: &str| (k + u.len() + 2).min(s.len());
+    if t.ends_with('/') || name.is_empty() {
+        return &s[i..end(i, t)];
+    }
+    let mut depth = 0;
+    for (k, _) in s[i + 1..].match_indices('<').map(|(k, c)| (k + i + 1, c)) {
+        let u = s[k + 1..].split('>').next().unwrap_or("");
+        if u.strip_prefix('/').map(str::trim) == Some(name) {
+            if depth == 0 {
+                return &s[i..end(k, u)];
+            }
+            depth -= 1;
+        } else if u.split(|c: char| c.is_whitespace() || c == '/').next() == Some(name) && !u.ends_with('/') {
+            depth += 1;
+        }
+    }
+    &s[i..]
+}
+
+fn walk(s: &str, base: (Mat, Paint, Paint), grads: &HashMap<String, Rgb>, ids: &HashMap<String, &str>, out: &mut Vec<Shape>, depth: usize) -> Result<(), String> {
+    let mut stack = vec![base];
+    let mut skip = 0;
     for t in s.split('<').skip(1) {
         let t = t.split('>').next().unwrap_or("");
         let open = !t.ends_with('/');
@@ -305,13 +345,25 @@ pub fn parse(s: &str) -> Result<(usize, usize, Vec<Shape>), String> {
         }
         let (pm, pf, ps) = stack[stack.len() - 1];
         let m = attr(t, "transform").map_or(pm, |v| mul(pm, transform(v)));
-        let (fill, stroke) = (attr(t, "fill").and_then(|v| paint(v, &grads)).or(pf), attr(t, "stroke").and_then(|v| paint(v, &grads)).or(ps));
+        let (fill, stroke) = (attr(t, "fill").and_then(|v| paint(v, grads)).or(pf), attr(t, "stroke").and_then(|v| paint(v, grads)).or(ps));
         if matches!(name, "g" | "svg" | "a") {
             if open && name != "svg" {
                 stack.push((m, fill, stroke));
             } else if open {
                 stack[0].1 = fill;
                 stack[0].2 = stroke;
+            }
+            continue;
+        }
+        if name == "use" {
+            let href = attr_raw(t, "href").or_else(|| attr_raw(t, "xlink:href")).and_then(|h| h.strip_prefix('#'));
+            if let (Some(src), true) = (href.and_then(|h| ids.get(h)), depth < 8) {
+                let n = |k: &str| attr(t, k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+                let src = match src.strip_prefix("<symbol") {
+                    Some(r) => r.split_once('>').map_or("", |x| x.1).rsplit_once("</symbol").map_or("", |x| x.0),
+                    None => src,
+                };
+                walk(src, (mul(m, [1.0, 0.0, 0.0, 1.0, n("x"), n("y")]), fill, stroke), grads, ids, out, depth + 1)?;
             }
             continue;
         }
@@ -329,10 +381,7 @@ pub fn parse(s: &str) -> Result<(usize, usize, Vec<Shape>), String> {
             out.push(Shape { col, fill: filled, paths });
         }
     }
-    if out.iter().any(|s| s.fill) {
-        out.retain(|s| s.fill);
-    }
-    Ok((vb[2].ceil() as usize, vb[3].ceil() as usize, out))
+    Ok(())
 }
 
 fn tokens(d: &str) -> Vec<String> {
@@ -760,7 +809,8 @@ mod tests {
             <g transform="scale(2)"><circle cx="5" cy="5" r="1" fill="blue"/></g></g>
           <polygon points="0,40 5,45 0,50" fill="url(#g)"/><path d="M0 0L5 5" fill="none" stroke="rgb(0,255,0)"/></svg>"##;
         let (w, h, sh) = parse(s).unwrap();
-        assert_eq!((w, h, sh.len()), (100, 50, 3));
+        assert_eq!((w, h, sh.len()), (100, 50, 4));
+        assert_eq!((sh[3].col, sh[3].fill), ([0, 255, 0], false));
         assert_eq!((sh[0].col, sh[0].paths[0].0[2]), ([255, 0, 0], (20.0, 9.0)));
         let xs: Vec<f64> = sh[1].paths[0].0.iter().map(|p| p.0).collect();
         assert_eq!(sh[1].col, [0, 0, 255]);
@@ -768,6 +818,18 @@ mod tests {
         assert_eq!(sh[2].col, [128; 3]);
         let g = r##"<svg viewBox="0 0 9 9"><linearGradient id="a"><stop stop-color="#123456"/></linearGradient><rect width="4" height="4" fill="url(#a)"/></svg>"##;
         assert_eq!(parse(g).unwrap().2[0].col, [0x12, 0x34, 0x56]);
+    }
+
+    #[test]
+    fn use_and_symbols() {
+        let s = r##"<svg viewBox="0 0 99 99"><defs><rect id="r" width="2" height="2"/><symbol id="s"><circle cx="1" cy="1" r="1"/></symbol></defs>
+          <use href="#r" x="10" y="20" fill="red"/><g transform="translate(5,0)"><use xlink:href="#s" x="40"/></g><use href="#r"/></svg>"##;
+        let (_, _, sh) = parse(s).unwrap();
+        assert_eq!(sh.len(), 3);
+        assert_eq!((sh[0].col, sh[0].paths[0].0[0]), ([255, 0, 0], (10.0, 20.0)));
+        let x = sh[1].paths[0].0.iter().map(|p| p.0).fold(f64::MAX, f64::min);
+        assert!((x - 45.0).abs() < 1e-9, "{x}");
+        assert_eq!((sh[2].col, sh[2].paths[0].0[0]), ([0; 3], (0.0, 0.0)));
     }
 
     #[test]
