@@ -236,7 +236,7 @@ pub fn decode(path: &str, max: usize) -> io::Result<(Child, usize, usize, f64)> 
         return Err(io::Error::other(format!("{path}: not a video")));
     }
     let f = (v[0].max(v[1]) / max as f64).max(1.0);
-    let (w, h) = ((v[0] / f) as usize / 2 * 2, (v[1] / f) as usize / 2 * 2);
+    let (w, h) = (((v[0] / f) as usize / 2 * 2).max(2), ((v[1] / f) as usize / 2 * 2).max(2));
     let ff = Command::new("ffmpeg")
         .args(["-loglevel", "error", "-i", path, "-vf", &format!("scale={w}:{h}"), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
         .stdout(Stdio::piped())

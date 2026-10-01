@@ -147,27 +147,59 @@ fn clip(a: &Args) -> Result<(), String> {
         let mut px = vec![0u8; w * h * 3];
         std::io::Read::read_exact(&mut rd, &mut px).ok().map(|_| px)
     });
-    let work = |im: &mut raster::Aa, px: Vec<u8>| -> Result<raster::Img, String> {
-        let rgb: Vec<Rgb> = px.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
-        let (w, h, mut sh) = trace::parse(&edges::vectorize(&rgb, w, h, a.blur, a.edges, a.min_area))?;
-        trace::smooth(&mut sh, w, h);
-        let mut an = anim::build(w, h, &sh, a.circles, 1, a.pts);
-        an.th = th;
-        im.im.px.fill(th.bg);
-        raster::still(&an, an.len, [s, 0.0, 0.0], im);
-        Ok(im.im.clone())
+    let mut last: Option<Vec<u8>> = None;
+    let mut frames = frames;
+    let chunks = std::iter::from_fn(move || {
+        let c: Vec<Vec<u8>> = frames.by_ref().take(8).collect();
+        let prime = last.take();
+        last = c.last().cloned();
+        (!c.is_empty()).then_some((prime, c))
+    });
+    type Prev = Option<(Vec<Rgb>, Vec<bool>)>;
+    let one = |px: &[u8], prev: &Prev, im: Option<&mut raster::Aa>| -> Result<(Vec<Rgb>, Vec<bool>), String> {
+        let mut rgb: Vec<Rgb> = px.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+        if let Some((p, _)) = prev {
+            for (c, q) in rgb.iter_mut().zip(p) {
+                if (0..3).map(|j| (c[j] as i32 - q[j] as i32).abs()).sum::<i32>() < 48 {
+                    *c = [0, 1, 2].map(|j| ((c[j] as u16 + q[j] as u16) / 2) as u8);
+                }
+            }
+        }
+        let (doc, mk) = edges::vectorize(&rgb, w, h, a.blur, a.edges, a.min_area, prev.as_ref().map(|p| p.1.as_slice()));
+        if let Some(im) = im {
+            let (w, h, mut sh) = trace::parse(&doc)?;
+            trace::smooth(&mut sh, w, h);
+            let mut an = anim::build(w, h, &sh, a.circles, 1, a.pts);
+            an.th = th;
+            im.im.px.fill(th.bg);
+            raster::still(&an, an.len, [s, 0.0, 0.0], im);
+        }
+        Ok((rgb, mk))
+    };
+    let work = |im: &mut raster::Aa, (prime, c): (Option<Vec<u8>>, Vec<Vec<u8>>)| -> Result<Vec<raster::Img>, String> {
+        let mut prev: Prev = prime.map(|p| one(&p, &None, None)).transpose()?;
+        c.iter()
+            .map(|px| {
+                prev = Some(one(px, &prev, Some(im))?);
+                Ok(im.im.clone())
+            })
+            .collect()
     };
     let (t0, mut n) = (std::time::Instant::now(), 0);
-    video::par(frames, usize::MAX, || raster::Aa::new(ow, oh, th.bg, video::lw(ow, oh)), work, |r| {
-        sk.put(&r.map_err(std::io::Error::other)?, 1.0 / fps as f64)?;
-        n += 1;
+    video::par(chunks, usize::MAX, || raster::Aa::new(ow, oh, th.bg, video::lw(ow, oh)), work, |r| {
+        for im in r.map_err(std::io::Error::other)? {
+            sk.put(&im, 1.0 / fps as f64)?;
+            n += 1;
+        }
         eprint!("\rframe {n}  {:.1} fps ", n as f64 / t0.elapsed().as_secs_f64());
         Ok(())
     })
     .map_err(e)?;
     eprintln!();
     sk.finish().map_err(e)?;
-    ff.wait().map_err(e)?;
+    if !ff.wait().map_err(e)?.success() {
+        return Err(format!("{}: ffmpeg could not decode it", a.input));
+    }
     Ok(())
 }
 
@@ -195,7 +227,7 @@ fn run(a: &Args) -> Result<(), String> {
     } else {
         let (px, w, h) = load(&a.input)?;
         let (px, w, h) = quant::shrink(&px, w, h, a.max);
-        if a.lines { edges::vectorize(&px, w, h, a.blur, a.edges, a.min_area) } else { trace::vectorize(&quant::quantize(&px, w, h, a.colors, a.min_area), &px) }
+        if a.lines { edges::vectorize(&px, w, h, a.blur, a.edges, a.min_area, None).0 } else { trace::vectorize(&quant::quantize(&px, w, h, a.colors, a.min_area), &px) }
     };
     let svg_in = a.input.to_lowercase().ends_with(".svg");
     let (w, h, mut shapes) = trace::parse(&doc)?;

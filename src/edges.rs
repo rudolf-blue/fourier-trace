@@ -2,7 +2,7 @@ use crate::quant::oklab;
 use crate::trace::{svg, Shape};
 use crate::Rgb;
 
-pub fn mask(px: &[Rgb], w: usize, h: usize, sigma: f64, frac: f64) -> Vec<bool> {
+pub fn mask(px: &[Rgb], w: usize, h: usize, sigma: f64, frac: f64, prev: Option<&[bool]>) -> Vec<bool> {
     let g = blur(&px.iter().map(|&p| oklab(p)[0]).collect::<Vec<_>>(), w, h, sigma);
     let at = |x: usize, y: usize| g[y.min(h - 1) * w + x.min(w - 1)];
     let (mut mag, mut dir) = (vec![0f32; w * h], vec![0u8; w * h]);
@@ -39,7 +39,11 @@ pub fn mask(px: &[Rgb], w: usize, h: usize, sigma: f64, frac: f64) -> Vec<bool> 
     let hi = v[((1.0 - frac.clamp(0.001, 1.0)) * (v.len() - 1) as f64) as usize].max(0.02);
     let lo = hi * 0.5;
     let mut m = vec![false; w * h];
-    let mut st: Vec<usize> = (0..w * h).filter(|&i| thin[i] >= hi).collect();
+    let was = |i: usize| {
+        let (x, y) = (i % w, i / w);
+        prev.is_some_and(|p| (y.saturating_sub(1)..(y + 2).min(h)).any(|yy| (x.saturating_sub(1)..(x + 2).min(w)).any(|xx| p[yy * w + xx])))
+    };
+    let mut st: Vec<usize> = (0..w * h).filter(|&i| thin[i] >= hi || thin[i] >= lo && was(i)).collect();
     for &i in &st {
         m[i] = true;
     }
@@ -232,8 +236,8 @@ fn join(mut cs: Vec<Vec<usize>>, w: usize, g: i64) -> Vec<(Vec<usize>, bool)> {
         .collect()
 }
 
-pub fn vectorize(px: &[Rgb], w: usize, h: usize, sigma: f64, frac: f64, min: usize) -> String {
-    let mk = mask(px, w, h, sigma, frac);
+pub fn vectorize(px: &[Rgb], w: usize, h: usize, sigma: f64, frac: f64, min: usize, prev: Option<&[bool]>) -> (String, Vec<bool>) {
+    let mk = mask(px, w, h, sigma, frac, prev);
     let chroma: Vec<f32> = px.iter().map(|&p| oklab(p)[1].hypot(oklab(p)[2])).collect();
     let mut cs: Vec<_> = join(chains(&mk, w, h), w, 3).into_iter().filter(|(c, _)| c.len() >= min.max(3)).collect();
     cs.sort_by_key(|(c, _)| std::cmp::Reverse(c.len()));
@@ -251,7 +255,7 @@ pub fn vectorize(px: &[Rgb], w: usize, h: usize, sigma: f64, frac: f64, min: usi
             Shape { col: ink(s), fill: false, paths: vec![(l, closed)] }
         })
         .collect();
-    svg(w, h, None, &shapes, "", 1.0, false)
+    (svg(w, h, None, &shapes, "", 1.0, false), mk)
 }
 
 #[cfg(test)]
@@ -274,13 +278,26 @@ mod tests {
     }
 
     #[test]
+    fn previous_edges_hold() {
+        let img: Vec<Rgb> = (0..40 * 40).map(|i| match i % 40 { 0..=9 => [0; 3], 10..=29 => [120; 3], _ => [255; 3] }).collect();
+        let alone = mask(&img, 40, 40, 1.0, 0.3, None);
+        let faint = |m: &[bool]| (25..35).filter(|&x| m[20 * 40 + x]).count();
+        let mut prev = vec![false; 1600];
+        for y in 0..40 {
+            prev[y * 40 + 30] = true;
+        }
+        let held = mask(&img, 40, 40, 1.0, 0.3, Some(&prev));
+        assert!(faint(&held) > faint(&alone), "{} {}", faint(&held), faint(&alone));
+    }
+
+    #[test]
     fn flat_has_no_edges() {
-        assert!(mask(&[[90; 3]; 400], 20, 20, 1.0, 0.2).iter().all(|&b| !b));
+        assert!(mask(&[[90; 3]; 400], 20, 20, 1.0, 0.2, None).iter().all(|&b| !b));
     }
 
     #[test]
     fn square_outline() {
-        let m = mask(&square(), 40, 40, 1.0, 0.5);
+        let m = mask(&square(), 40, 40, 1.0, 0.5, None);
         let n = m.iter().filter(|&&b| b).count();
         assert!((60..=110).contains(&n), "{n}");
         assert!(!m[20 * 40 + 20] && !m[2 * 40 + 2]);
@@ -288,7 +305,7 @@ mod tests {
 
     #[test]
     fn square_is_one_closed_stroke() {
-        let (_, _, s) = crate::trace::parse(&vectorize(&square(), 40, 40, 1.0, 0.5, 4)).unwrap();
+        let (_, _, s) = crate::trace::parse(&vectorize(&square(), 40, 40, 1.0, 0.5, 4, None).0).unwrap();
         assert_eq!(s.len(), 1);
         assert!(!s[0].fill && s[0].paths.len() == 1 && s[0].paths[0].1);
     }
@@ -306,6 +323,6 @@ mod tests {
 
     #[test]
     fn short_strokes_dropped() {
-        assert!(!vectorize(&square(), 40, 40, 1.0, 0.5, 1000).contains("<path"));
+        assert!(!vectorize(&square(), 40, 40, 1.0, 0.5, 1000, None).0.contains("<path"));
     }
 }
