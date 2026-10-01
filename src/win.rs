@@ -60,7 +60,7 @@ pub fn run(mk: &dyn Fn(usize) -> Anim, k: usize, sec: f64, title: &str) -> io::R
     let mut os = os::Os::open(a.w, a.h, title, a.th.bg)?;
     let stem = Path::new(title).file_stem().map_or("frame".into(), |s| s.to_string_lossy().to_string());
     let (mut view, mut drawn, mut moved) = (View::ALL, View::ALL, Instant::now());
-    let mut canvas: Option<(Cache, Aa)> = None;
+    let mut canvas: Option<(Cache<Aa>, Aa)> = None;
     let mut mouse: Option<(f64, f64, bool)> = None;
     let mut rec: Option<(Sink<io::Sink>, String)> = None;
     let mut note = (String::new(), Instant::now());
@@ -139,7 +139,7 @@ pub fn run(mk: &dyn Fn(usize) -> Anim, k: usize, sec: f64, title: &str) -> io::R
         p.tick(&a, sec);
         if canvas.as_ref().is_none_or(|c| (c.1.im.w, c.1.im.h) != (iw, ih)) {
             let l = lw(iw, ih);
-            canvas = Some((Cache::new(iw, ih, a.th.bg, l), Aa::new(iw, ih, a.th.bg, l)));
+            canvas = Some((Cache::new(Aa::new(iw, ih, a.th.bg, l)), Aa::new(iw, ih, a.th.bg, l)));
             shown = None;
             if let Some((r, f)) = rec.take() {
                 r.finish()?;

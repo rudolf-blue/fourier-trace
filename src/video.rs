@@ -27,7 +27,7 @@ pub fn render<W: Write>(a: &Anim, o: &Opts, out: &mut Sink<W>) -> io::Result<()>
     let (w, h, s) = dims(a.w, a.h, o.size);
     let per = o.sec * o.fps as f64;
     let n = (a.len * per).ceil() as usize;
-    let mut c = Cache::new(w, h, a.th.bg, lw(w, h));
+    let mut c = Cache::new(Aa::new(w, h, a.th.bg, lw(w, h)));
     let mut im = Aa::new(w, h, a.th.bg, lw(w, h));
     for i in 0..=n {
         c.render(a, (i as f64 / per).min(a.len), [s, 0.0, 0.0], &mut im);

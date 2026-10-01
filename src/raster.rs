@@ -278,19 +278,34 @@ pub fn draw(a: &Anim, t: f64, v: Tf, p: &mut impl Plot) {
     moving(a, &f, v, p);
 }
 
-pub struct Cache {
+pub struct Cache<P> {
     ord: Vec<usize>,
     n: Option<usize>,
     v: Tf,
-    base: Aa,
+    base: P,
 }
 
-impl Cache {
-    pub fn new(w: usize, h: usize, bg: Rgb, lw: f64) -> Cache {
-        Cache { ord: vec![], n: None, v: [0.0; 3], base: Aa::new(w, h, bg, lw) }
+// a canvas the cache can wipe and copy
+pub trait Layer: Plot {
+    fn clear(&mut self, bg: Rgb);
+    fn copy(&mut self, from: &Self);
+}
+
+impl Layer for Aa {
+    fn clear(&mut self, bg: Rgb) {
+        self.im.px.fill(bg);
+    }
+    fn copy(&mut self, from: &Self) {
+        self.im.px.copy_from_slice(&from.im.px);
+    }
+}
+
+impl<P: Layer> Cache<P> {
+    pub fn new(base: P) -> Cache<P> {
+        Cache { ord: vec![], n: None, v: [0.0; 3], base }
     }
 
-    pub fn render(&mut self, a: &Anim, t: f64, v: Tf, out: &mut Aa) {
+    pub fn render(&mut self, a: &Anim, t: f64, v: Tf, out: &mut P) {
         let end = |i: usize| if a.keep { a.tr[i].end() } else { a.done[i] };
         let n = if a.keep { a.tr.len() } else { a.done.len() };
         if self.ord.len() != n || self.v != v {
@@ -312,12 +327,12 @@ impl Cache {
                 }
             }
             _ => {
-                self.base.im.px.fill(a.th.bg);
+                self.base.clear(a.th.bg);
                 still(a, &a.frame(t), v, &mut self.base);
             }
         }
         self.n = Some(m);
-        out.im.px.copy_from_slice(&self.base.im.px);
+        out.copy(&self.base);
         moving(a, &a.frame(t), v, out);
     }
 }
@@ -389,7 +404,7 @@ mod tests {
         a.th = NIGHT;
         for keep in [true, false] {
             a.keep = keep;
-            let mut c = Cache::new(100, 100, NIGHT.bg, 1.0);
+            let mut c = Cache::new(Aa::new(100, 100, NIGHT.bg, 1.0));
             let mut out = Aa::new(100, 100, NIGHT.bg, 1.0);
             for t in [0.5, 1.5, 3.0, a.len] {
                 c.render(&a, t, [1.0, 0.0, 0.0], &mut out);
