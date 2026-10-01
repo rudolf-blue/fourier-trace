@@ -11,6 +11,8 @@ fn main() {
     let ok = Command::new(env::var("CARGO").unwrap())
         .args(["build", "--release", "--lib", "--target", "wasm32-unknown-unknown", "--no-default-features", "--target-dir"])
         .arg(&dir)
+        .args(["--config", "profile.release.opt-level='s'", "--config", "profile.release.lto=true", "--config", "profile.release.codegen-units=1"])
+        .args(["--config", "profile.release.panic='abort'", "--config", "profile.release.strip=true"])
         .env_remove("CARGO_ENCODED_RUSTFLAGS")
         .status()
         .is_ok_and(|s| s.success());
