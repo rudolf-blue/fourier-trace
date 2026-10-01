@@ -27,7 +27,7 @@ pub struct Anim {
     pub len: f64,
     pub th: Theme,
     pub keep: bool,
-    pub sh: Vec<Vec<Vec<Pt>>>,
+    pub src: Vec<Shape>,
 }
 
 #[derive(Default)]
@@ -51,12 +51,11 @@ pub fn build(w: usize, h: usize, shapes: &[Shape], k: usize, par: usize, m: usiz
         }
     }
     let keep = shapes.iter().any(|s| !s.fill);
-    let sh = if keep { vec![] } else { shapes.iter().map(|s| s.paths.iter().map(|p| p.0.clone()).collect()).collect() };
     let len: Vec<f64> = items.iter().map(|x| perim(&x.1) * x.2).collect();
     let mut ps = len.clone();
     ps.sort_by(f64::total_cmp);
     let mid = ps.get(ps.len() / 2).copied().unwrap_or(1.0).max(1e-9);
-    let mut a = Anim { w, h, done: vec![0.0; shapes.len()], col: shapes.iter().map(|s| s.col).collect(), tr: vec![], len: 0.0, th: DARK, keep, sh };
+    let mut a = Anim { w, h, done: vec![0.0; shapes.len()], col: shapes.iter().map(|s| s.col).collect(), tr: vec![], len: 0.0, th: DARK, keep, src: shapes.to_vec() };
     let mut free = vec![0.0f64; par];
     for (i, (r, l, span)) in items.into_iter().enumerate() {
         let terms = terms(&l, k);
@@ -108,21 +107,8 @@ impl Anim {
         }
     }
 
-    pub fn shapes(&self) -> Vec<Shape> {
-        (0..self.col.len())
-            .map(|r| {
-                let paths = if self.keep {
-                    self.tr.iter().filter(|t| t.reg == r).map(|t| (t.pts.clone(), t.span == 1.0)).collect()
-                } else {
-                    self.loops(r).iter().map(|l| (l.to_vec(), true)).collect()
-                };
-                Shape { col: self.col[r], fill: !self.keep, paths }
-            })
-            .collect()
-    }
-
     pub fn loops(&self, r: usize) -> Vec<&[Pt]> {
-        self.sh.get(r).map_or(vec![], |s| s.iter().map(|l| l.as_slice()).collect())
+        self.src.get(r).map_or(vec![], |s| s.paths.iter().map(|l| l.0.as_slice()).collect())
     }
 }
 

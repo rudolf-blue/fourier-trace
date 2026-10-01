@@ -217,8 +217,8 @@ fn run(a: &Args) -> Result<(), String> {
     let vo = video::Opts { size: a.size, fps: a.fps, sec: a.sec };
     let e = |e: std::io::Error| e.to_string();
     match &a.out {
-        Some(o) if o.ends_with(".html") => std::fs::write(o, html::page(&an, a.sec)).map_err(e)?,
-        Some(o) if o.ends_with(".svg") => std::fs::write(o, html::svg(&an, false)).map_err(e)?,
+        Some(o) if o.ends_with(".html") => std::fs::write(o, html::page(&an, a.sec, a.circles, par, a.pts, svg_in)?).map_err(e)?,
+        Some(o) if o.ends_with(".svg") => std::fs::write(o, html::svg(&an)).map_err(e)?,
         Some(o) if o.ends_with(".gif") => video::gif(&an, &vo, BufWriter::new(std::fs::File::create(o).map_err(e)?)).map_err(e)?,
         Some(o) if o.ends_with(".mp4") => video::mp4(&an, &vo, o).map_err(e)?,
         Some(_) => unreachable!(),

@@ -3,9 +3,22 @@ name = "fourier-trace"
 version = "0.1.0"
 edition = "2021"
 
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[features]
+default = ["cli"]
+cli = ["dep:crossterm", "dep:image"]
+
 [dependencies]
-crossterm = "0.28"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+crossterm = { version = "0.28", optional = true }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"], optional = true }
 
 [dev-dependencies]
 gif = "0.13"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+
+[[bin]]
+name = "fourier-trace"
+path = "src/main.rs"
+required-features = ["cli"]
