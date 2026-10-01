@@ -23,7 +23,7 @@ struct Args {
 }
 
 const USAGE: &str = "usage: fourier-trace IMAGE|SVG|VIDEO [-o out.html|.svg|.gif|.mp4] [--window|--tui] [--lines]
-  --colors N (8, max 256)  --min-area A (32)  --circles K (64)  --par P (8)
+  --colors N (8, max 256)  --min-area A (32)  --circles K (64)  --par P (auto)
   --pts M (256)    --max PX (600)     --size PX (480)   --fps F (25)  --sec S (3)
   --lines: line art from the image's edges; --blur S (2) --edges F (0.25)
            defaults become --pts 2048 --circles 400 --max 2048 --min-area 20";
@@ -204,7 +204,8 @@ fn run(a: &Args) -> Result<(), String> {
     }
     eprintln!("{} shapes, {} paths", shapes.len(), shapes.iter().map(|s| s.paths.len()).sum::<usize>());
     let lines = shapes.iter().any(|s| !s.fill);
-    let par = if lines && !a.set.iter().any(|s| s == "--par") { shapes.len().div_ceil(15).max(8) } else { a.par };
+    let loops: usize = shapes.iter().map(|s| s.paths.len()).sum();
+    let par = if a.set.iter().any(|s| s == "--par") { a.par } else { loops.div_ceil(15).max(8) };
     let mk = |k: usize| {
         let mut an = anim::build(w, h, &shapes, k, par, a.pts);
         an.th = if lines { raster::NIGHT } else { raster::DARK };
