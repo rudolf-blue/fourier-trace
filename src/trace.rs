@@ -204,7 +204,7 @@ fn paint(v: &str, grads: &HashMap<String, Rgb>) -> Paint {
         return Some(Some(grads.get(id).copied().unwrap_or([128; 3])));
     }
     if let Some(r) = v.strip_prefix("rgb(").and_then(|r| r.strip_suffix(')')) {
-        let c: Vec<u8> = r.split(',').filter_map(|x| x.trim().trim_end_matches('%').parse::<f64>().ok().map(|n| if x.contains('%') { n * 2.55 } else { n } as u8)).collect();
+        let c: Vec<u8> = r.split(',').filter_map(|x| x.trim().trim_end_matches('%').parse::<f64>().ok().map(|n| (if x.contains('%') { n * 255.0 / 100.0 } else { n }).round().clamp(0.0, 255.0) as u8)).collect();
         return (c.len() == 3).then_some(Some([c[0], c[1], c[2]]));
     }
     if let Some(&(_, c)) = named.iter().find(|(n, _)| v.eq_ignore_ascii_case(n)) {
@@ -229,7 +229,7 @@ fn transform(v: &str) -> Mat {
     let mut m = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
     for part in v.split(')') {
         let Some((name, args)) = part.split_once('(') else { continue };
-        let a: Vec<f64> = tokens(args).iter().filter_map(|x| x.parse().ok()).collect();
+        let a: Vec<f64> = tokens(args).iter().filter_map(|x| x.parse::<f64>().ok()).filter(|v| v.is_finite()).collect();
         let g = |i: usize, d: f64| a.get(i).copied().unwrap_or(d);
         let (sn, cs) = g(0, 0.0).to_radians().sin_cos();
         let n = match name.trim() {
@@ -270,7 +270,7 @@ pub fn parse(s: &str) -> Result<(usize, usize, Vec<Shape>), String> {
     let root = s.split("<svg").nth(1).ok_or("svg: no <svg>")?;
     let root = root.split('>').next().unwrap_or("");
     let vb: Vec<f64> = match attr_raw(root, "viewBox") {
-        Some(v) => tokens(v).iter().filter_map(|x| x.parse().ok()).collect(),
+        Some(v) => tokens(v).iter().filter_map(|x| x.parse::<f64>().ok()).filter(|v| v.is_finite()).collect(),
         None => vec![0.0, 0.0, attr_raw(root, "width").and_then(|v| v.trim_end_matches("px").parse().ok()).unwrap_or(0.0), attr_raw(root, "height").and_then(|v| v.trim_end_matches("px").parse().ok()).unwrap_or(0.0)],
     };
     if vb.len() != 4 || vb[2] < 1.0 || vb[3] < 1.0 {
@@ -283,7 +283,8 @@ pub fn parse(s: &str) -> Result<(usize, usize, Vec<Shape>), String> {
         if t.starts_with("linearGradient") || t.starts_with("radialGradient") {
             grad = attr_raw(t, "id").map(str::to_string);
         } else if let (true, Some(id)) = (t.starts_with("stop"), &grad) {
-            if let Some(Some(c)) = attr(t, "stop-color").and_then(|v| paint(v, &HashMap::new())) {
+            // a stop with no colour is black
+            if let Some(c) = attr(t, "stop-color").map_or(Some(Some([0; 3])), |v| paint(v, &HashMap::new())).flatten() {
                 grads.entry(id.clone()).or_insert(c);
             }
         }
@@ -388,11 +389,12 @@ fn tokens(d: &str) -> Vec<String> {
     let mut toks = vec![];
     let mut num = String::new();
     for ch in d.chars() {
-        let cut = ch.is_ascii_alphabetic() && ch != 'e' || ch == '-' && !num.ends_with('e') || ch == '.' && num.contains('.') || ch == ' ' || ch == ',' || ch.is_whitespace();
+        let exp = |c: char| c == 'e' || c == 'E';
+        let cut = ch.is_ascii_alphabetic() && !exp(ch) || ch == '-' && !num.ends_with(exp) || ch == '.' && num.contains('.') || ch == ' ' || ch == ',' || ch.is_whitespace();
         if cut && !num.is_empty() {
             toks.push(std::mem::take(&mut num));
         }
-        if ch.is_ascii_alphabetic() && ch != 'e' {
+        if ch.is_ascii_alphabetic() && !exp(ch) {
             toks.push(ch.to_string());
         } else if !(ch == ' ' || ch == ',' || ch.is_whitespace()) {
             num.push(ch);
@@ -408,7 +410,7 @@ fn path(d: &str, o: Pt) -> Result<Vec<(Vec<Pt>, bool)>, String> {
     let mut t = tokens(d);
     t.reverse();
     let bad = || format!("svg: bad path near {d:.40}");
-    let num = |t: &mut Vec<String>| t.pop().and_then(|x| x.parse::<f64>().ok()).ok_or_else(bad);
+    let num = |t: &mut Vec<String>| t.pop().and_then(|x| x.parse::<f64>().ok()).filter(|v| v.is_finite()).ok_or_else(bad);
     let flag = |t: &mut Vec<String>| {
         let x = t.pop().ok_or_else(bad)?;
         if x.len() > 1 {
@@ -815,9 +817,19 @@ mod tests {
         let xs: Vec<f64> = sh[1].paths[0].0.iter().map(|p| p.0).collect();
         assert_eq!(sh[1].col, [0, 0, 255]);
         assert!((xs.iter().cloned().fold(f64::MAX, f64::min) - 18.0).abs() < 1e-6 && (xs.iter().cloned().fold(0.0, f64::max) - 22.0).abs() < 1e-6);
-        assert_eq!(sh[2].col, [128; 3]);
+        assert_eq!(sh[2].col, [0; 3]);
         let g = r##"<svg viewBox="0 0 9 9"><linearGradient id="a"><stop stop-color="#123456"/></linearGradient><rect width="4" height="4" fill="url(#a)"/></svg>"##;
         assert_eq!(parse(g).unwrap().2[0].col, [0x12, 0x34, 0x56]);
+    }
+
+    #[test]
+    fn odd_numbers_and_colours() {
+        let one = |d: &str| parse(&format!(r##"<svg viewBox="0 0 99 99"><path fill="#fff" d="{d}"/></svg>"##));
+        assert_eq!(one("M1E1 2e0L3 4").unwrap().2[0].paths[0].0[0], (10.0, 2.0));
+        assert!(one("M0 0Linf 4").is_err() && one("M0 0LNaN 4").is_err());
+        assert_eq!(paint("rgb(100%, 50%, 0%)", &HashMap::new()), Some(Some([255, 128, 0])));
+        let g = r##"<svg viewBox="0 0 9 9"><linearGradient id="a"><stop offset="0"/></linearGradient><rect width="4" height="4" fill="url(#a)"/></svg>"##;
+        assert_eq!(parse(g).unwrap().2[0].col, [0; 3]);
     }
 
     #[test]

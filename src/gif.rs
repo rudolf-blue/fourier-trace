@@ -112,6 +112,15 @@ impl Dict {
 
 fn lzw(px: &[u8], min: u8, dict: &mut Dict) -> Vec<u8> {
     let clear = 1u16 << min;
+    if px.is_empty() {
+        let mut b = Bits { out: vec![], acc: 0, n: 0 };
+        b.put(clear, min as u32 + 1);
+        b.put(clear + 1, min as u32 + 1);
+        if b.n > 0 {
+            b.out.push(b.acc as u8);
+        }
+        return b.out;
+    }
     let mut b = Bits { out: vec![], acc: 0, n: 0 };
     dict.clear();
     let (mut size, mut next) = (min as u32 + 1, clear + 2);

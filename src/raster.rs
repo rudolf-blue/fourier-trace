@@ -92,9 +92,6 @@ impl Img {
     }
 }
 
-impl Img {
-}
-
 impl Plot for Img {
 
     fn dot(&mut self, x: f64, y: f64, c: Rgb) {
@@ -139,8 +136,15 @@ impl Aa {
         let far = (r + 0.5) * (r + 0.5);
         let mut y = y0;
         while y < y1 {
-            let mut x = x0;
-            while x < x1 {
+            let (mut x, mut xe) = (x0, x1);
+            if dy.abs() > 1e-9 {
+                let rr = r + 1.0;
+                let (ta, tb) = (((y - rr - a.1) / dy).clamp(0.0, 1.0), ((y + 1.0 + rr - a.1) / dy).clamp(0.0, 1.0));
+                let (xa, xb) = (a.0 + ta * dx, a.0 + tb * dx);
+                x = x.max((xa.min(xb) - rr).floor());
+                xe = xe.min((xa.max(xb) + rr).ceil());
+            }
+            while x < xe {
                 let (px, py) = (x + 0.5 - a.0, y + 0.5 - a.1);
                 let f = if l2 > 0.0 { ((px * dx + py * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
                 let (ex, ey) = (px - f * dx, py - f * dy);
@@ -296,6 +300,8 @@ pub struct Cache<P> {
     n: Option<usize>,
     v: Tf,
     base: P,
+    #[cfg(test)]
+    baked: usize,
 }
 
 // a canvas the cache can wipe and copy
@@ -315,11 +321,12 @@ impl Layer for Aa {
 
 impl<P: Layer> Cache<P> {
     pub fn new(base: P) -> Cache<P> {
-        Cache { ord: vec![], n: None, v: [0.0; 3], base }
+        Cache { ord: vec![], n: None, v: [0.0; 3], base, #[cfg(test)] baked: 0 }
     }
 
     pub fn render(&mut self, a: &Anim, t: f64, v: Tf, out: &mut P) {
-        if self.ord.len() != a.tr.len() + a.col.len() || self.v != v {
+        let n = a.tr.iter().filter(|t| a.stroke(t.reg)).count() + (0..a.col.len()).filter(|&r| !a.stroke(r)).count();
+        if self.ord.len() != n || self.v != v {
             self.v = v;
             self.ord = events(a);
             self.n = None;
@@ -334,6 +341,10 @@ impl<P: Layer> Cache<P> {
         };
         for &e in &self.ord[from..m] {
             bake(a, e, v, &mut self.base);
+            #[cfg(test)]
+            {
+                self.baked += 1;
+            }
         }
         self.n = Some(m);
         out.copy(&self.base);
@@ -413,6 +424,7 @@ mod tests {
             for t in [0.5, 1.5, 3.0, a.len] {
                 c.render(&a, t, [1.0, 0.0, 0.0], &mut out);
             }
+            assert_eq!(c.baked, events(&a).len());
             let mut full = Aa::new(100, 100, NIGHT.bg, 1.0);
             draw(&a, a.len, [1.0, 0.0, 0.0], &mut full);
             assert!(out.im.px == full.im.px, "keep {keep}");

@@ -46,7 +46,7 @@ pub fn build(w: usize, h: usize, shapes: &[Shape], k: usize, par: usize, m: usiz
                 let back: Vec<Pt> = l[1..l.len().saturating_sub(1)].iter().rev().copied().collect();
                 l.extend(back);
             }
-            let n = ((perim(&l) / 2.0) as usize).next_power_of_two().clamp(32, m.max(32));
+            let n = ((perim(&l) / 2.0) as usize).next_power_of_two().clamp(32, m.max(32).next_power_of_two());
             items.push((r, resample(&l, n), if *closed { 1.0 } else { 0.5 }));
         }
     }
@@ -56,6 +56,7 @@ pub fn build(w: usize, h: usize, shapes: &[Shape], k: usize, par: usize, m: usiz
     ps.sort_by(f64::total_cmp);
     let mid = ps.get(ps.len() / 2).copied().unwrap_or(1.0).max(1e-9);
     let mut a = Anim { w, h, done: vec![0.0; shapes.len()], col: shapes.iter().map(|s| s.col).collect(), tr: vec![], len: 0.0, th: DARK, keep, src: shapes.to_vec() };
+    let par = par.clamp(1, items.len().max(1));
     let mut free = vec![0.0f64; par];
     for (i, (r, l, span)) in items.into_iter().enumerate() {
         let terms = terms(&l, k);
@@ -199,6 +200,13 @@ mod tests {
         o.sort();
         assert_eq!(o, vec![0, 1, 2]);
         assert!(f.outlines.windows(2).all(|w| a.tr[w[0]].end() <= a.tr[w[1]].end()));
+    }
+
+    #[test]
+    fn odd_inputs() {
+        let a = super::build(100, 100, &[reg(0, 2)], 16, 0, 300);
+        assert_eq!(a.tr.len(), 2);
+        assert!(a.tr.iter().all(|t| t.pts.len().is_power_of_two()));
     }
 
     #[test]

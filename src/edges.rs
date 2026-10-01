@@ -238,7 +238,7 @@ fn join(mut cs: Vec<Vec<usize>>, w: usize, g: i64) -> Vec<(Vec<usize>, bool)> {
 
 pub fn vectorize(px: &[Rgb], w: usize, h: usize, sigma: f64, frac: f64, min: usize, prev: Option<&[bool]>) -> (String, Vec<bool>) {
     let mk = mask(px, w, h, sigma, frac, prev);
-    let chroma: Vec<f32> = px.iter().map(|&p| oklab(p)[1].hypot(oklab(p)[2])).collect();
+    let chroma: Vec<f32> = px.iter().map(|&p| { let o = oklab(p); o[1].hypot(o[2]) }).collect();
     let mut cs: Vec<_> = join(chains(&mk, w, h), w, 3).into_iter().filter(|(c, _)| c.len() >= min.max(3)).collect();
     cs.sort_by_key(|(c, _)| std::cmp::Reverse(c.len()));
     let shapes: Vec<Shape> = cs

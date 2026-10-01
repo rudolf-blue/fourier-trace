@@ -62,7 +62,7 @@ pub fn run(mk: &dyn Fn(usize) -> Anim, k: usize, sec: f64, title: &str) -> io::R
     let (mut view, mut drawn, mut moved) = (View::ALL, View::ALL, Instant::now());
     let mut canvas: Option<(Cache<Aa>, Aa)> = None;
     let mut mouse: Option<(f64, f64, bool)> = None;
-    let mut rec: Option<(Sink<io::Sink>, String)> = None;
+    let mut rec: Option<(Sink<io::Sink>, String, Instant, usize)> = None;
     let mut note = (String::new(), Instant::now());
     let (mut nf, mut tick, mut shown) = (0, Instant::now(), None);
     'main: loop {
@@ -86,13 +86,13 @@ pub fn run(mk: &dyn Fn(usize) -> Anim, k: usize, sec: f64, title: &str) -> io::R
                     }
                 }
                 Ev::Key('v') => match rec.take() {
-                    Some((r, f)) => {
+                    Some((r, f, ..)) => {
                         r.finish()?;
                         note = (format!("saved {f}"), Instant::now());
                     }
                     None => {
                         let f = free(&stem, "mp4");
-                        rec = Some((mp4_sink(&f, iw, ih, 60, true)?, f));
+                        rec = Some((mp4_sink(&f, iw, ih, 60, true)?, f, Instant::now(), 0));
                     }
                 },
                 Ev::Key(c) => {
@@ -141,7 +141,7 @@ pub fn run(mk: &dyn Fn(usize) -> Anim, k: usize, sec: f64, title: &str) -> io::R
             let l = lw(iw, ih);
             canvas = Some((Cache::new(Aa::new(iw, ih, a.th.bg, l)), Aa::new(iw, ih, a.th.bg, l)));
             shown = None;
-            if let Some((r, f)) = rec.take() {
+            if let Some((r, f, ..)) = rec.take() {
                 r.finish()?;
                 note = (format!("size changed, saved {f}"), Instant::now());
             }
@@ -160,8 +160,11 @@ pub fn run(mk: &dyn Fn(usize) -> Anim, k: usize, sec: f64, title: &str) -> io::R
             shown = now;
             nf += 1;
         }
-        if let Some((r, _)) = &mut rec {
-            r.put(&im.im, 1.0 / 60.0)?;
+        if let Some((r, _, t, n)) = &mut rec {
+            while (*n as f64) < t.elapsed().as_secs_f64() * 60.0 {
+                r.put(&im.im, 1.0 / 60.0)?;
+                *n += 1;
+            }
         }
         if tick.elapsed() > Duration::from_millis(500) {
             let fps = nf as f64 / tick.elapsed().as_secs_f64();
@@ -174,7 +177,7 @@ pub fn run(mk: &dyn Fn(usize) -> Anim, k: usize, sec: f64, title: &str) -> io::R
             std::thread::sleep(d);
         }
     }
-    if let Some((r, _)) = rec {
+    if let Some((r, ..)) = rec {
         r.finish()?;
     }
     Ok(())
@@ -233,6 +236,12 @@ mod os {
         fn objc_autoreleasePoolPop(p: *mut c_void);
     }
 
+    #[cfg(target_arch = "x86_64")]
+    #[link(name = "objc")]
+    extern "C" {
+        fn objc_msgSend_stret();
+    }
+
     #[link(name = "AppKit", kind = "framework")]
     extern "C" {}
 
@@ -262,6 +271,22 @@ mod os {
             let f: unsafe extern "C" fn(Id, Id $(, $t)*) -> $r = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
             f($o as Id, sel_registerName(concat!($s, "\0").as_ptr() as *const c_char) $(, $a)*)
         }};
+    }
+
+    unsafe fn rect(o: Id, s: &str) -> Rect {
+        let sel = sel_registerName(s.as_ptr() as *const c_char);
+        #[cfg(target_arch = "x86_64")]
+        {
+            let f: unsafe extern "C" fn(*mut Rect, Id, Id) = std::mem::transmute(objc_msgSend_stret as unsafe extern "C" fn());
+            let mut r = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
+            f(&mut r, o, sel);
+            r
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            let f: unsafe extern "C" fn(Id, Id) -> Rect = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+            f(o, sel)
+        }
     }
 
     unsafe fn cls(n: &str) -> Id {
@@ -297,7 +322,7 @@ mod os {
                 msg!(bool, app, "setActivationPolicy:", 0isize => isize);
                 msg!((), app, "finishLaunching");
                 let scr: Id = msg!(Id, cls("NSScreen"), "mainScreen");
-                let vf = if scr.is_null() { Rect { x: 0.0, y: 0.0, w: 1280.0, h: 800.0 } } else { msg!(Rect, scr, "visibleFrame") };
+                let vf = if scr.is_null() { Rect { x: 0.0, y: 0.0, w: 1280.0, h: 800.0 } } else { rect(scr, "visibleFrame\0") };
                 let (w, h, _) = fit(aw, ah, vf.w * 0.85, vf.h * 0.85);
                 let r = Rect { x: vf.x + (vf.w - w as f64) / 2.0, y: vf.y + (vf.h - h as f64) / 2.0, w: w as f64, h: h as f64 };
                 let win: Id = msg!(Id, cls("NSWindow"), "alloc");
@@ -327,7 +352,7 @@ mod os {
             let mut out = vec![];
             unsafe {
                 let pool = objc_autoreleasePoolPush();
-                let bh = msg!(Rect, self.view, "bounds").h;
+                let bh = rect(self.view, "bounds\0").h;
                 loop {
                     let past: Id = msg!(Id, cls("NSDate"), "distantPast");
                     let ev: Id = msg!(Id, self.app, "nextEventMatchingMask:untilDate:inMode:dequeue:", u64::MAX => u64, past => Id, self.mode => Id, true => bool);
@@ -382,7 +407,7 @@ mod os {
 
         pub fn size(&self) -> (f64, f64, f64) {
             unsafe {
-                let b: Rect = msg!(Rect, self.view, "bounds");
+                let b = rect(self.view, "bounds\0");
                 (b.w, b.h, msg!(f64, self.win, "backingScaleFactor"))
             }
         }
@@ -399,7 +424,7 @@ mod os {
                 msg!((), ca, "setDisableActions:", true => bool);
                 msg!((), self.layer, "setContents:", img => *const c_void);
                 msg!((), self.layer, "setContentsRect:", Rect { x: r[0], y: 1.0 - r[1] - r[3], w: r[2], h: r[3] } => Rect);
-                let b: Rect = msg!(Rect, self.view, "bounds");
+                let b = rect(self.view, "bounds\0");
                 msg!((), self.bar, "setFrame:", Rect { x: 0.0, y: 0.0, w: b.w * prog, h: 3.0 } => Rect);
                 msg!((), ca, "commit");
                 CGImageRelease(img);
@@ -508,6 +533,7 @@ mod os {
         fn XRootWindow(d: Dpy, s: c_int) -> c_ulong;
         fn XDefaultVisual(d: Dpy, s: c_int) -> *mut c_void;
         fn XDefaultGC(d: Dpy, s: c_int) -> *mut c_void;
+        fn XDefaultDepth(d: Dpy, s: c_int) -> c_int;
         fn XDisplayWidth(d: Dpy, s: c_int) -> c_int;
         fn XDisplayHeight(d: Dpy, s: c_int) -> c_int;
         #[allow(clippy::too_many_arguments)]
@@ -623,9 +649,12 @@ mod os {
             let (ww, wh) = (self.size.0 as c_int, self.size.1 as c_int);
             let (dx, dy) = ((ww - w as c_int) / 2, (wh - h as c_int) / 2);
             unsafe {
-                let im = XCreateImage(self.dpy, XDefaultVisual(self.dpy, self.scr), 24, 2, 0, self.img.as_mut_ptr() as *mut c_char, w as c_uint, h as c_uint, 32, 0);
-                XPutImage(self.dpy, self.win, self.gc, im, 0, 0, dx, dy, w as c_uint, h as c_uint);
-                XFree(im);
+                let depth = XDefaultDepth(self.dpy, self.scr) as c_uint;
+                let im = XCreateImage(self.dpy, XDefaultVisual(self.dpy, self.scr), depth, 2, 0, self.img.as_mut_ptr() as *mut c_char, w as c_uint, h as c_uint, 32, 0);
+                if !im.is_null() {
+                    XPutImage(self.dpy, self.win, self.gc, im, 0, 0, dx, dy, w as c_uint, h as c_uint);
+                    XFree(im);
+                }
                 XSetForeground(self.dpy, self.gc, self.bg);
                 for (x, y, a, b) in [(0, 0, ww, dy), (0, dy + h as c_int, ww, dy + 1), (0, 0, dx, wh), (dx + w as c_int, 0, dx + 1, wh)] {
                     if a > 0 && b > 0 {

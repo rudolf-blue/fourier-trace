@@ -77,12 +77,12 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             "--colors" => a.colors = (n as usize).clamp(2, u8::MAX as usize + 1),
             "--min-area" => a.min_area = n as usize,
             "--circles" => a.circles = (n as usize).max(2),
-            "--par" => a.par = (n as usize).max(1),
+            "--par" => a.par = (n as usize).clamp(1, 100_000),
             "--pts" => a.pts = (n as usize).clamp(8, 4096).next_power_of_two(),
             "--max" => a.max = (n as usize).max(16),
             "--size" => a.size = (n as usize).clamp(16, 4096),
             "--fps" => a.fps = (n as u32).clamp(1, 60),
-            "--sec" => a.sec = n,
+            "--sec" => a.sec = n.min(3600.0),
             "--blur" => a.blur = n.min(20.0),
             "--edges" => a.edges = n.min(1.0),
             _ => return Err(format!("unknown flag {s}")),
@@ -307,6 +307,7 @@ mod tests {
         assert!(p("a.png --sec inf").is_err());
         assert!(p("a.png --sec nan").is_err());
         assert_eq!(p("a.png --colors 1000").unwrap().colors, 256);
+        assert_eq!(p("a.png --par 1e300 --sec 1e300").map(|a| (a.par, a.sec)).unwrap(), (100_000, 3600.0));
     }
 
     #[test]
