@@ -1,10 +1,12 @@
 use crate::anim::Anim;
-use crate::gif::Gif;
+use crate::gif::{self, Dict, Gif};
 use crate::raster::{Aa, Cache, Img, Theme};
 use crate::Rgb;
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::time::Instant;
 
 pub struct Opts {
     pub size: usize,
@@ -23,17 +25,72 @@ pub fn lw(w: usize, h: usize) -> f64 {
     (w.max(h) as f64 / 640.0).max(1.0)
 }
 
+pub fn par<J: Send, R: Send, S>(jobs: impl Iterator<Item = J> + Send, state: impl Fn() -> S + Sync, work: impl Fn(&mut S, J) -> R + Sync, mut out: impl FnMut(R) -> io::Result<()>) -> io::Result<()> {
+    let n = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 16);
+    let (state, work) = (&state, &work);
+    std::thread::scope(|sc| {
+        let (mut jt, mut rr) = (vec![], vec![]);
+        for _ in 0..n {
+            let (tx, rx) = mpsc::sync_channel::<J>(1);
+            let (rtx, rrx) = mpsc::sync_channel::<R>(2);
+            jt.push(tx);
+            rr.push(rrx);
+            sc.spawn(move || {
+                let mut s = state();
+                for j in rx {
+                    if rtx.send(work(&mut s, j)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        sc.spawn(move || {
+            for (k, j) in jobs.enumerate() {
+                if jt[k % n].send(j).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut k = 0;
+        while let Ok(r) = rr[k % n].recv() {
+            out(r)?;
+            k += 1;
+        }
+        Ok(())
+    })
+}
+
 pub fn render<W: Write>(a: &Anim, o: &Opts, out: &mut Sink<W>) -> io::Result<()> {
     let (w, h, s) = dims(a.w, a.h, o.size);
     let per = o.sec * o.fps as f64;
     let n = (a.len * per).ceil() as usize;
-    let mut c = Cache::new(Aa::new(w, h, a.th.bg, lw(w, h)));
-    let mut im = Aa::new(w, h, a.th.bg, lw(w, h));
-    for i in 0..=n {
-        c.render(a, (i as f64 / per).min(a.len), [s, 0.0, 0.0], &mut im);
-        out.put(&im.im, if i == n { 2.0 } else { 1.0 / o.fps as f64 })?;
-        eprint!("\rframe {}/{}", i + 1, n + 1);
-    }
+    let at = |i: usize| (i as f64 / per).min(a.len);
+    let sec = |i: usize| if i == n { 2.0 } else { 1.0 / o.fps as f64 };
+    let pal = if let Sink::Gif { e, .. } = out { Some(e.pal.clone()) } else { None };
+    let state = || (Cache::new(Aa::new(w, h, a.th.bg, lw(w, h))), Aa::new(w, h, a.th.bg, lw(w, h)), pal.clone().map(|p| Enc::new(p, w)));
+    let work = |(c, im, e): &mut (Cache<Aa>, Aa, Option<Enc>), (lo, hi): (usize, usize)| {
+        if let (Some(e), true) = (e.as_mut(), lo > 0) {
+            c.render(a, at(lo - 1), [s, 0.0, 0.0], im);
+            e.prime(&im.im);
+        }
+        (lo..hi)
+            .map(|i| {
+                c.render(a, at(i), [s, 0.0, 0.0], im);
+                (e.as_mut().map_or_else(|| im.im.px.concat(), |e| e.encode(&im.im, sec(i))), sec(i))
+            })
+            .collect::<Vec<_>>()
+    };
+    let t0 = Instant::now();
+    let mut done = 0;
+    par((0..=n).step_by(16).map(|lo| (lo, (lo + 16).min(n + 1))), state, work, |fs| {
+        for (b, t) in fs {
+            out.raw(&b, t)?;
+            done += 1;
+        }
+        let left = t0.elapsed().as_secs_f64() / done as f64 * (n + 1 - done) as f64;
+        eprint!("\rframe {done}/{}  {left:.0}s left ", n + 1);
+        Ok(())
+    })?;
     eprintln!();
     Ok(())
 }
@@ -62,8 +119,61 @@ fn nearest(pal: &[Rgb], c: Rgb) -> u8 {
     (0..pal.len()).min_by_key(|&i| d(&pal[i])).unwrap() as u8
 }
 
+pub struct Enc {
+    pal: Vec<Rgb>,
+    idx: HashMap<Rgb, u8>,
+    prev: Vec<u8>,
+    last: Vec<Rgb>,
+    w: usize,
+    dict: Dict,
+}
+
+impl Enc {
+    pub fn new(pal: Vec<Rgb>, w: usize) -> Enc {
+        Enc { pal, idx: HashMap::new(), prev: vec![], last: vec![], w, dict: Dict::new() }
+    }
+
+    fn index(&mut self, im: &Img) -> Vec<u8> {
+        let (pal, idx) = (&self.pal, &mut self.idx);
+        let mut look = |c: Rgb| *idx.entry(c).or_insert_with(|| nearest(pal, c));
+        let px = if self.last.is_empty() { im.px.iter().map(|&c| look(c)).collect() } else { im.px.iter().zip(&self.last).zip(&self.prev).map(|((&c, &l), &p)| if c == l { p } else { look(c) }).collect() };
+        self.last.clone_from(&im.px);
+        px
+    }
+
+    // take im as the previous frame without encoding it
+    pub fn prime(&mut self, im: &Img) {
+        self.prev = self.index(im);
+    }
+
+    pub fn encode(&mut self, im: &Img, sec: f64) -> Vec<u8> {
+        let px = self.index(im);
+        let d = (sec * 100.0).round().max(2.0) as u16;
+        let (w, bits, t) = (self.w, gif::bits(self.pal.len() + 1), self.pal.len() as u8);
+        let b = if self.prev.is_empty() {
+            gif::image(&px, d, [0, 0, w as u16, (px.len() / w) as u16], None, bits, &mut self.dict)
+        } else {
+            let prev = &self.prev;
+            let ch: Vec<usize> = (0..px.len()).filter(|&i| px[i] != prev[i]).collect();
+            let (x0, x1) = ch.iter().fold((usize::MAX, 0), |(a, b), &i| (a.min(i % w), b.max(i % w)));
+            let (y0, y1) = (ch.first().map_or(0, |i| i / w), ch.last().map_or(0, |i| i / w));
+            let (x0, x1) = if ch.is_empty() { (0, 0) } else { (x0, x1) };
+            let mut sub = Vec::with_capacity((x1 - x0 + 1) * (y1 - y0 + 1));
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    let i = y * w + x;
+                    sub.push(if px[i] == prev[i] { t } else { px[i] });
+                }
+            }
+            gif::image(&sub, d, [x0, y0, x1 - x0 + 1, y1 - y0 + 1].map(|v| v as u16), Some(t), bits, &mut self.dict)
+        };
+        self.prev = px;
+        b
+    }
+}
+
 pub enum Sink<W: Write> {
-    Gif { g: Gif<W>, pal: Vec<Rgb>, idx: HashMap<Rgb, u8>, prev: Vec<u8>, last: Vec<Rgb>, w: usize },
+    Gif { g: Gif<W>, e: Enc },
     Mp4 { ff: Child, fps: f64 },
 }
 
@@ -71,48 +181,27 @@ impl<W: Write> Sink<W> {
     pub fn gif(out: W, w: usize, h: usize, pal: Vec<Rgb>) -> io::Result<Self> {
         let mut p = pal.clone();
         p.push([0; 3]);
-        Ok(Sink::Gif { g: Gif::new(out, w as u16, h as u16, &p)?, pal, idx: HashMap::new(), prev: vec![], last: vec![], w })
+        Ok(Sink::Gif { g: Gif::new(out, w as u16, h as u16, &p)?, e: Enc::new(pal, w) })
     }
 
     pub fn put(&mut self, im: &Img, sec: f64) -> io::Result<()> {
+        let b = match self {
+            Sink::Gif { e, .. } => e.encode(im, sec),
+            Sink::Mp4 { .. } => im.px.concat(),
+        };
+        self.raw(&b, sec)
+    }
+
+    pub fn raw(&mut self, b: &[u8], sec: f64) -> io::Result<()> {
         match self {
-            Sink::Gif { g, pal, idx, prev, last, w } => {
-                let px: Vec<u8> = if last.is_empty() {
-                    im.px.iter().map(|&c| *idx.entry(c).or_insert_with(|| nearest(pal, c))).collect()
-                } else {
-                    let mut look = |c: Rgb| *idx.entry(c).or_insert_with(|| nearest(pal, c));
-                    im.px.iter().zip(last.iter()).zip(prev.iter()).map(|((&c, &l), &p)| if c == l { p } else { look(c) }).collect()
-                };
-                last.clone_from(&im.px);
-                let d = (sec * 100.0).round().max(2.0) as u16;
-                if prev.is_empty() {
-                    g.frame(&px, d)?;
-                } else {
-                    let t = pal.len() as u8;
-                    let ch: Vec<usize> = (0..px.len()).filter(|&i| px[i] != prev[i]).collect();
-                    let (x0, x1) = ch.iter().fold((usize::MAX, 0), |(a, b), &i| (a.min(i % *w), b.max(i % *w)));
-                    let (y0, y1) = (ch.first().map_or(0, |i| i / *w), ch.last().map_or(0, |i| i / *w));
-                    let (x0, x1) = if ch.is_empty() { (0, 0) } else { (x0, x1) };
-                    let mut sub = Vec::with_capacity((x1 - x0 + 1) * (y1 - y0 + 1));
-                    for y in y0..=y1 {
-                        for x in x0..=x1 {
-                            let i = y * *w + x;
-                            sub.push(if px[i] == prev[i] { t } else { px[i] });
-                        }
-                    }
-                    let r = [x0, y0, x1 - x0 + 1, y1 - y0 + 1].map(|v| v as u16);
-                    g.part(&sub, d, r, Some(t))?;
-                }
-                *prev = px;
-            }
+            Sink::Gif { g, .. } => g.raw(b),
             Sink::Mp4 { ff, fps } => {
-                let buf = im.px.concat();
                 for _ in 0..((sec * *fps).round() as usize).max(1) {
-                    ff.stdin.as_mut().unwrap().write_all(&buf)?;
+                    ff.stdin.as_mut().unwrap().write_all(b)?;
                 }
+                Ok(())
             }
         }
-        Ok(())
     }
 
     pub fn finish(self) -> io::Result<()> {
@@ -186,6 +275,20 @@ mod tests {
             n += 1;
         }
         n
+    }
+
+    #[test]
+    fn par_keeps_order() {
+        let mut got = vec![];
+        par(0..200u32, || 0u32, |n, j| {
+            *n += 1;
+            j * 2
+        }, |r| {
+            got.push(r);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(got, (0..200).map(|j| j * 2).collect::<Vec<_>>());
     }
 
     #[test]

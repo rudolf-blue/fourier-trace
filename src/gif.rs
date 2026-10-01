@@ -9,9 +9,14 @@ pub struct Gif<W: Write> {
     dict: Dict,
 }
 
+// palette index bits for n colours
+pub fn bits(n: usize) -> u8 {
+    n.max(2).next_power_of_two().trailing_zeros() as u8
+}
+
 impl<W: Write> Gif<W> {
     pub fn new(mut w: W, width: u16, height: u16, pal: &[Rgb]) -> io::Result<Self> {
-        let bits = pal.len().max(2).next_power_of_two().trailing_zeros() as u8;
+        let bits = bits(pal.len());
         w.write_all(b"GIF89a")?;
         w.write_all(&width.to_le_bytes())?;
         w.write_all(&height.to_le_bytes())?;
@@ -22,34 +27,39 @@ impl<W: Write> Gif<W> {
         w.write_all(&[0x21, 0xFF, 11])?;
         w.write_all(b"NETSCAPE2.0")?;
         w.write_all(&[3, 1, 0, 0, 0])?;
-        Ok(Gif { w, width, height, bits, dict: Dict { e: vec![0; 4096 * 256], gen: 1 } })
+        Ok(Gif { w, width, height, bits, dict: Dict::new() })
     }
 
     pub fn frame(&mut self, px: &[u8], delay: u16) -> io::Result<()> {
-        self.part(px, delay, [0, 0, self.width, self.height], None)
+        let b = image(px, delay, [0, 0, self.width, self.height], None, self.bits, &mut self.dict);
+        self.raw(&b)
     }
 
-    pub fn part(&mut self, px: &[u8], delay: u16, r: [u16; 4], trans: Option<u8>) -> io::Result<()> {
-        let d = delay.to_le_bytes();
-        let flags = if trans.is_some() { 5 } else { 4 };
-        self.w.write_all(&[0x21, 0xF9, 4, flags, d[0], d[1], trans.unwrap_or(0), 0, 0x2C])?;
-        for v in r {
-            self.w.write_all(&v.to_le_bytes())?;
-        }
-        self.w.write_all(&[0])?;
-        let min = self.bits.max(2);
-        self.w.write_all(&[min])?;
-        for c in lzw(px, min, &mut self.dict).chunks(255) {
-            self.w.write_all(&[c.len() as u8])?;
-            self.w.write_all(c)?;
-        }
-        self.w.write_all(&[0])
+    pub fn raw(&mut self, b: &[u8]) -> io::Result<()> {
+        self.w.write_all(b)
     }
 
     pub fn finish(mut self) -> io::Result<()> {
         self.w.write_all(&[0x3B])?;
         self.w.flush()
     }
+}
+
+pub fn image(px: &[u8], delay: u16, r: [u16; 4], trans: Option<u8>, bits: u8, dict: &mut Dict) -> Vec<u8> {
+    let d = delay.to_le_bytes();
+    let flags = if trans.is_some() { 5 } else { 4 };
+    let mut o = vec![0x21, 0xF9, 4, flags, d[0], d[1], trans.unwrap_or(0), 0, 0x2C];
+    for v in r {
+        o.extend(v.to_le_bytes());
+    }
+    let min = bits.max(2);
+    o.extend([0, min]);
+    for c in lzw(px, min, dict).chunks(255) {
+        o.push(c.len() as u8);
+        o.extend(c);
+    }
+    o.push(0);
+    o
 }
 
 // lsb-first bit packer
@@ -71,12 +81,22 @@ impl Bits {
     }
 }
 
-struct Dict {
+pub struct Dict {
     e: Vec<u32>,
     gen: u32,
 }
 
+impl Default for Dict {
+    fn default() -> Self {
+        Dict::new()
+    }
+}
+
 impl Dict {
+    pub fn new() -> Dict {
+        Dict { e: vec![0; 4096 * 256], gen: 1 }
+    }
+
     fn get(&self, i: usize) -> u16 {
         if self.e[i] >> 16 == self.gen { self.e[i] as u16 } else { 0 }
     }

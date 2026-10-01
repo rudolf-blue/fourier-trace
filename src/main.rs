@@ -137,27 +137,34 @@ fn clip(a: &Args) -> Result<(), String> {
     let (ow, oh, s) = video::dims(w, h, a.size);
     let o = a.out.as_deref().unwrap();
     let th = raster::NIGHT;
-    let mut im = raster::Aa::new(ow, oh, th.bg, video::lw(ow, oh));
     let mut sk = if o.ends_with(".gif") {
         video::Sink::gif(BufWriter::new(std::fs::File::create(o).map_err(e)?), ow, oh, video::palette(th, &edges::inks())).map_err(e)?
     } else {
         video::mp4_sink(o, ow, oh, fps, false).map_err(e)?
     };
     let mut rd = std::io::BufReader::new(ff.stdout.take().unwrap());
-    let mut px = vec![0u8; w * h * 3];
-    let mut n = 0;
-    while std::io::Read::read_exact(&mut rd, &mut px).is_ok() {
+    let frames = std::iter::from_fn(move || {
+        let mut px = vec![0u8; w * h * 3];
+        std::io::Read::read_exact(&mut rd, &mut px).ok().map(|_| px)
+    });
+    let work = |im: &mut raster::Aa, px: Vec<u8>| -> Result<raster::Img, String> {
         let rgb: Vec<Rgb> = px.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
         let (w, h, mut sh) = trace::parse(&edges::vectorize(&rgb, w, h, a.blur, a.edges, a.min_area))?;
         trace::smooth(&mut sh, w, h);
         let mut an = anim::build(w, h, &sh, a.circles, 1, a.pts);
         an.th = th;
         im.im.px.fill(th.bg);
-        raster::still(&an, &an.frame(an.len), [s, 0.0, 0.0], &mut im);
-        sk.put(&im.im, 1.0 / fps as f64).map_err(e)?;
+        raster::still(&an, &an.frame(an.len), [s, 0.0, 0.0], im);
+        Ok(im.im.clone())
+    };
+    let (t0, mut n) = (std::time::Instant::now(), 0);
+    video::par(frames, || raster::Aa::new(ow, oh, th.bg, video::lw(ow, oh)), work, |r| {
+        sk.put(&r.map_err(std::io::Error::other)?, 1.0 / fps as f64)?;
         n += 1;
-        eprint!("\rframe {n}");
-    }
+        eprint!("\rframe {n}  {:.1} fps ", n as f64 / t0.elapsed().as_secs_f64());
+        Ok(())
+    })
+    .map_err(e)?;
     eprintln!();
     sk.finish().map_err(e)?;
     ff.wait().map_err(e)?;
