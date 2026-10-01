@@ -158,7 +158,7 @@ fn clip(a: &Args) -> Result<(), String> {
         Ok(im.im.clone())
     };
     let (t0, mut n) = (std::time::Instant::now(), 0);
-    video::par(frames, || raster::Aa::new(ow, oh, th.bg, video::lw(ow, oh)), work, |r| {
+    video::par(frames, usize::MAX, || raster::Aa::new(ow, oh, th.bg, video::lw(ow, oh)), work, |r| {
         sk.put(&r.map_err(std::io::Error::other)?, 1.0 / fps as f64)?;
         n += 1;
         eprint!("\rframe {n}  {:.1} fps ", n as f64 / t0.elapsed().as_secs_f64());

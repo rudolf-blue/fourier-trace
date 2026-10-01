@@ -117,14 +117,14 @@ impl Plot for Img {
 pub struct Aa {
     pub im: Img,
     pub lw: f64,
-    cov: Vec<f32>,
+    cov: Vec<u8>,
     hit: Vec<usize>,
     lit: bool,
 }
 
 impl Aa {
     pub fn new(w: usize, h: usize, c: Rgb, lw: f64) -> Aa {
-        Aa { im: Img::new(w, h, c), lw, cov: vec![0.0; w * h], hit: vec![], lit: false }
+        Aa { im: Img::new(w, h, c), lw, cov: vec![0; w * h], hit: vec![], lit: false }
     }
 
     fn seg(&mut self, a: Pt, b: Pt, r: f64) {
@@ -145,10 +145,10 @@ impl Aa {
                 let f = if l2 > 0.0 { ((px * dx + py * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
                 let (ex, ey) = (px - f * dx, py - f * dy);
                 let d2 = ex * ex + ey * ey;
-                let c = if d2 < far { ((r + 0.5 - d2.sqrt()).min(top)) as f32 } else { 0.0 };
-                if c > 0.0 {
+                let c = if d2 < far { ((r + 0.5 - d2.sqrt()).min(top) * 255.0).round() as u8 } else { 0 };
+                if c > 0 {
                     let i = y as usize * self.im.w + x as usize;
-                    if self.cov[i] == 0.0 {
+                    if self.cov[i] == 0 {
                         self.hit.push(i);
                     }
                     self.cov[i] = self.cov[i].max(c);
@@ -161,12 +161,12 @@ impl Aa {
 
     fn flush(&mut self, c: Rgb) {
         for &i in &self.hit {
-            let (k, p) = (self.cov[i], &mut self.im.px[i]);
+            let (k, p) = (self.cov[i] as f32 / 255.0, &mut self.im.px[i]);
             for j in 0..3 {
                 let v = (p[j] as f32 + (c[j] as f32 - p[j] as f32) * k).round() as u8;
                 p[j] = if self.lit { p[j].max(v) } else { v };
             }
-            self.cov[i] = 0.0;
+            self.cov[i] = 0;
         }
         self.hit.clear();
     }

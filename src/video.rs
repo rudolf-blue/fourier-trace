@@ -25,14 +25,14 @@ pub fn lw(w: usize, h: usize) -> f64 {
     (w.max(h) as f64 / 640.0).max(1.0)
 }
 
-pub fn par<J: Send, R: Send, S>(jobs: impl Iterator<Item = J> + Send, state: impl Fn() -> S + Sync, work: impl Fn(&mut S, J) -> R + Sync, mut out: impl FnMut(R) -> io::Result<()>) -> io::Result<()> {
-    let n = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 16);
+pub fn par<J: Send, R: Send, S>(jobs: impl Iterator<Item = J> + Send, cap: usize, state: impl Fn() -> S + Sync, work: impl Fn(&mut S, J) -> R + Sync, mut out: impl FnMut(R) -> io::Result<()>) -> io::Result<()> {
+    let n = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 16).min(cap.max(1));
     let (state, work) = (&state, &work);
     std::thread::scope(|sc| {
         let (mut jt, mut rr) = (vec![], vec![]);
         for _ in 0..n {
             let (tx, rx) = mpsc::sync_channel::<J>(1);
-            let (rtx, rrx) = mpsc::sync_channel::<R>(2);
+            let (rtx, rrx) = mpsc::sync_channel::<R>(1);
             jt.push(tx);
             rr.push(rrx);
             sc.spawn(move || {
@@ -82,7 +82,10 @@ pub fn render<W: Write>(a: &Anim, o: &Opts, out: &mut Sink<W>) -> io::Result<()>
     };
     let t0 = Instant::now();
     let mut done = 0;
-    par((0..=n).step_by(16).map(|lo| (lo, (lo + 16).min(n + 1))), state, work, |fs| {
+    let raw = w * h * 3;
+    let ch = if pal.is_some() { 16 } else { ((32 << 20) / raw).clamp(1, 16) };
+    let each = w * h * 8 + if pal.is_some() { w * h * 6 + (4 << 20) } else { 4 * ch * raw };
+    par((0..=n).step_by(ch).map(|lo| (lo, (lo + ch).min(n + 1))), (1 << 30) / each, state, work, |fs| {
         for (b, t) in fs {
             out.raw(&b, t)?;
             done += 1;
@@ -154,10 +157,17 @@ impl Enc {
             gif::image(&px, d, [0, 0, w as u16, (px.len() / w) as u16], None, bits, &mut self.dict)
         } else {
             let prev = &self.prev;
-            let ch: Vec<usize> = (0..px.len()).filter(|&i| px[i] != prev[i]).collect();
-            let (x0, x1) = ch.iter().fold((usize::MAX, 0), |(a, b), &i| (a.min(i % w), b.max(i % w)));
-            let (y0, y1) = (ch.first().map_or(0, |i| i / w), ch.last().map_or(0, |i| i / w));
-            let (x0, x1) = if ch.is_empty() { (0, 0) } else { (x0, x1) };
+            // the changed box in one pass
+            let (mut x0, mut x1, mut y0, mut y1) = (usize::MAX, 0, usize::MAX, 0);
+            for (y, (r, q)) in px.chunks_exact(w).zip(prev.chunks_exact(w)).enumerate() {
+                if let Some(a) = (0..w).find(|&x| r[x] != q[x]) {
+                    let b = (0..w).rev().find(|&x| r[x] != q[x]).unwrap();
+                    (x0, x1, y0, y1) = (x0.min(a), x1.max(b), y0.min(y), y);
+                }
+            }
+            if y0 == usize::MAX {
+                (x0, x1, y0, y1) = (0, 0, 0, 0);
+            }
             let mut sub = Vec::with_capacity((x1 - x0 + 1) * (y1 - y0 + 1));
             for y in y0..=y1 {
                 for x in x0..=x1 {
@@ -280,7 +290,7 @@ mod tests {
     #[test]
     fn par_keeps_order() {
         let mut got = vec![];
-        par(0..200u32, || 0u32, |n, j| {
+        par(0..200u32, 16, || 0u32, |n, j| {
             *n += 1;
             j * 2
         }, |r| {
