@@ -10,7 +10,7 @@ fn hex(c: Rgb) -> String {
 pub fn svg(a: &Anim, hidden: bool) -> String {
     let extra = if hidden { r#" class="r" display="none""# } else { r#" class="r""# };
     let sw = if a.keep { a.w.max(a.h) as f64 / 800.0 } else { 0.5 };
-    trace::svg(a.w, a.h, Some(a.th.bg), &a.shapes(), extra, sw)
+    trace::svg(a.w, a.h, Some(a.th.bg), &a.shapes(), extra, sw, true)
 }
 
 pub fn page(a: &Anim, sec: f64) -> String {

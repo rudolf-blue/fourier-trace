@@ -251,7 +251,7 @@ pub fn vectorize(px: &[Rgb], w: usize, h: usize, sigma: f64, frac: f64, min: usi
             Shape { col: ink(s), fill: false, paths: vec![(l, closed)] }
         })
         .collect();
-    svg(w, h, None, &shapes, "", 1.0)
+    svg(w, h, None, &shapes, "", 1.0, false)
 }
 
 #[cfg(test)]

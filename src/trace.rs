@@ -33,33 +33,134 @@ pub fn vectorize(q: &Quant, img: &[Rgb]) -> String {
             Shape { col: from_oklab(s.map(|v| (v / ps.len() as f64) as f32)), fill: true, paths }
         })
         .collect();
-    svg(q.w, q.h, None, &shapes, "", 1.0)
+    svg(q.w, q.h, None, &shapes, "", 1.0, false)
 }
 
-pub fn svg(w: usize, h: usize, bg: Option<Rgb>, shapes: &[Shape], extra: &str, sw: f64) -> String {
+pub fn svg(w: usize, h: usize, bg: Option<Rgb>, shapes: &[Shape], extra: &str, sw: f64, curves: bool) -> String {
     let mut s = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}">"#);
     if let Some(c) = bg {
         write!(s, r#"<rect width="100%" height="100%" fill="{}"/>"#, hex(c)).unwrap();
     }
+    write!(s, r#"<g fill-rule="evenodd" stroke-linejoin="round" stroke-width="{sw}">"#).unwrap();
     for sh in shapes {
-        let mut d = String::new();
+        let mut pen = Pen { d: String::new(), cur: (0.0, 0.0), start: (0.0, 0.0) };
         for (l, closed) in &sh.paths {
-            for (i, p) in l.iter().enumerate() {
-                let r = |v: f64| (v * 100.0).round() / 100.0;
-                write!(d, "{}{} {}", if i == 0 { "M" } else { "L" }, r(p.0), r(p.1)).unwrap();
+            if curves {
+                curve(&mut pen, l, *closed);
+            } else if let Some((&p, rest)) = l.split_first() {
+                pen.m(p);
+                for &q in rest {
+                    pen.to('l', &[q]);
+                }
             }
             if *closed {
-                d.push('Z');
+                pen.z();
             }
         }
-        let c = hex(sh.col);
-        if sh.fill {
-            write!(s, r#"<path fill="{c}" fill-rule="evenodd" stroke="{c}" stroke-width="{sw}" stroke-linejoin="round" d="{d}"{extra}/>"#).unwrap();
-        } else {
-            write!(s, r#"<path fill="none" stroke="{c}" stroke-width="{sw}" stroke-linejoin="round" d="{d}"{extra}/>"#).unwrap();
+        let (c, d) = (hex(sh.col), pen.d);
+        let fill = if sh.fill { c.as_str() } else { "none" };
+        write!(s, r#"<path fill="{fill}" stroke="{c}" d="{d}"{extra}/>"#).unwrap();
+    }
+    s + "</g></svg>"
+}
+
+struct Pen {
+    d: String,
+    cur: Pt,
+    start: Pt,
+}
+
+fn round(p: Pt) -> Pt {
+    ((p.0 * 100.0).round() / 100.0, (p.1 * 100.0).round() / 100.0)
+}
+
+impl Pen {
+    fn n(&mut self, v: f64) {
+        let t = format!("{}", (v * 100.0).round() / 100.0);
+        let t = if let Some(r) = t.strip_prefix("0.") { format!(".{r}") } else if let Some(r) = t.strip_prefix("-0.") { format!("-.{r}") } else { t };
+        if !t.starts_with('-') && !self.d.ends_with(|c: char| c.is_ascii_alphabetic()) {
+            self.d.push(' ');
+        }
+        self.d.push_str(&t);
+    }
+
+    fn m(&mut self, p: Pt) {
+        let p = round(p);
+        self.d.push('M');
+        self.n(p.0);
+        self.n(p.1);
+        (self.cur, self.start) = (p, p);
+    }
+
+    fn to(&mut self, c: char, ps: &[Pt]) {
+        self.d.push(c);
+        let b = self.cur;
+        for &p in ps {
+            let p = round(p);
+            self.n(p.0 - b.0);
+            self.n(p.1 - b.1);
+            self.cur = p;
         }
     }
-    s + "</svg>"
+
+    fn z(&mut self) {
+        self.d.push('z');
+        self.cur = self.start;
+    }
+}
+
+fn curve(pen: &mut Pen, l: &[Pt], closed: bool) {
+    let mut v: Vec<(Pt, bool)> = vec![];
+    for &p in l {
+        match v.last_mut() {
+            Some(q) if q.0 == p => q.1 = true,
+            _ => v.push((p, false)),
+        }
+    }
+    if closed && v.len() > 1 && v[0].0 == v[v.len() - 1].0 {
+        let h = v.pop().unwrap().1;
+        v[0].1 |= h;
+    }
+    let mid = |a: Pt, b: Pt| ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+    let n = v.len();
+    if n < 2 {
+        if let Some(&(p, _)) = v.first() {
+            pen.m(p);
+        }
+        return;
+    }
+    if closed && !v.iter().any(|x| x.1) {
+        pen.m(mid(v[n - 1].0, v[0].0));
+        for i in 0..n {
+            pen.to('q', &[v[i].0, mid(v[i].0, v[(i + 1) % n].0)]);
+        }
+        return;
+    }
+    if closed {
+        let k = v.iter().position(|x| x.1).unwrap();
+        v.rotate_left(k);
+        v.push(v[0]);
+    } else {
+        v[0].1 = true;
+        v[n - 1].1 = true;
+    }
+    pen.m(v[0].0);
+    let (mut run, mut from) = (vec![], v[0].0);
+    for &(p, hard) in &v[1..] {
+        if !hard {
+            run.push(p);
+            continue;
+        }
+        if let Some(&first) = run.first() {
+            pen.to('l', &[mid(from, first)]);
+            for i in 0..run.len() {
+                pen.to('q', &[run[i], mid(run[i], *run.get(i + 1).unwrap_or(&p))]);
+            }
+        }
+        pen.to('l', &[p]);
+        run.clear();
+        from = p;
+    }
 }
 
 fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
@@ -418,13 +519,29 @@ pub fn smooth(shapes: &mut [Shape], w: usize, h: usize) {
         *l = v;
     }
     relax(&ks, &mut pos, w, h);
+    let nb = graph(&ks, pos.len());
+    let keep = thin(&nb, &pos, 0.3);
     for (sh, k) in shapes.iter_mut().zip(&ks) {
-        sh.paths = k.iter().map(|(l, c)| (l.iter().map(|&i| pos[i as usize]).collect(), *c)).collect();
+        sh.paths = k
+            .iter()
+            .map(|(l, c)| {
+                let mut v = vec![];
+                for &i in l.iter().filter(|&&i| keep[i as usize]) {
+                    let p = pos[i as usize];
+                    v.push(p);
+                    // image corners are hard too
+                    if nb[i as usize].len() != 2 || (p.0 <= 0.0 || p.0 >= w) && (p.1 <= 0.0 || p.1 >= h) {
+                        v.push(p);
+                    }
+                }
+                (v, *c)
+            })
+            .collect();
     }
 }
 
-fn relax(ks: &[Vec<(Vec<u32>, bool)>], pos: &mut [Pt], w: f64, h: f64) {
-    let mut nb: Vec<Vec<u32>> = vec![vec![]; pos.len()];
+fn graph(ks: &[Vec<(Vec<u32>, bool)>], n: usize) -> Vec<Vec<u32>> {
+    let mut nb: Vec<Vec<u32>> = vec![vec![]; n];
     for (l, closed) in ks.iter().flatten() {
         let n = l.len();
         for i in 0..n {
@@ -437,6 +554,56 @@ fn relax(ks: &[Vec<(Vec<u32>, bool)>], pos: &mut [Pt], w: f64, h: f64) {
             }
         }
     }
+    nb
+}
+
+fn thin(nb: &[Vec<u32>], pos: &[Pt], tol: f64) -> Vec<bool> {
+    let mut keep: Vec<bool> = nb.iter().map(|n| n.len() != 2).collect();
+    let mut seen = vec![false; nb.len()];
+    let dp = |c: &[u32], keep: &mut Vec<bool>| {
+        let mut st = vec![(0, c.len() - 1)];
+        while let Some((i, j)) = st.pop() {
+            let (a, b) = (pos[c[i] as usize], pos[c[j] as usize]);
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let l = dx.hypot(dy);
+            let d = |p: Pt| if l > 0.0 { ((p.0 - a.0) * dy - (p.1 - a.1) * dx).abs() / l } else { (p.0 - a.0).hypot(p.1 - a.1) };
+            if let Some((k, dk)) = (i + 1..j).map(|k| (k, d(pos[c[k] as usize]))).max_by(|x, y| x.1.total_cmp(&y.1)) {
+                if dk > tol {
+                    keep[c[k] as usize] = true;
+                    st.extend([(i, k), (k, j)]);
+                }
+            }
+        }
+    };
+    let ends: Vec<usize> = (0..nb.len()).filter(|&v| keep[v]).collect();
+    let loops: Vec<usize> = (0..nb.len()).collect();
+    for (pass, list) in [ends, loops].into_iter().enumerate() {
+        for s in list {
+            if nb[s].is_empty() || pass == 1 && seen[s] {
+                continue;
+            }
+            keep[s] = true;
+            seen[s] = true;
+            for &u in &nb[s] {
+                if seen[u as usize] && !keep[u as usize] {
+                    continue;
+                }
+                let (mut c, mut prev, mut cur) = (vec![s as u32, u], s as u32, u);
+                while !keep[cur as usize] {
+                    seen[cur as usize] = true;
+                    let Some(&nx) = nb[cur as usize].iter().find(|&&x| x != prev) else { break };
+                    (prev, cur) = (cur, nx);
+                    c.push(cur);
+                }
+                dp(&c, &mut keep);
+            }
+        }
+    }
+    keep
+}
+
+fn relax(ks: &[Vec<(Vec<u32>, bool)>], pos: &mut [Pt], w: f64, h: f64) {
+    let nb = graph(ks, pos.len());
     let mut next = pos.to_vec();
     for k in [0.5, -0.53].repeat(4) {
         for (v, ns) in nb.iter().enumerate() {
@@ -557,8 +724,8 @@ mod tests {
         assert_eq!(rs[0].col, [0; 3]);
         let mut a: Vec<f64> = rs[0].paths.iter().map(|l| area(&l.0)).collect();
         a.sort_by(f64::total_cmp);
-        assert!((a[0] + 100.0).abs() < 3.0 && (a[1] - 400.0).abs() < 1e-9, "{a:?}");
-        assert!((area(&rs[1].paths[0].0) - 100.0).abs() < 3.0);
+        assert!((a[0] + 100.0).abs() < 4.0 && (a[1] - 400.0).abs() < 1e-9, "{a:?}");
+        assert!((area(&rs[1].paths[0].0) - 100.0).abs() < 4.0);
     }
 
     #[test]
@@ -580,9 +747,9 @@ mod tests {
     #[test]
     fn svg_round_trip() {
         let f = vec![Shape { col: [1, 2, 3], fill: true, paths: vec![(vec![(0.0, 0.0), (2.5, 0.0), (2.5, 1.0)], true)] }];
-        assert_eq!(parse(&svg(4, 3, Some([0; 3]), &f, "", 1.0)).unwrap(), (4, 3, f));
+        assert_eq!(parse(&svg(4, 3, Some([0; 3]), &f, "", 1.0, false)).unwrap(), (4, 3, f));
         let l = vec![Shape { col: [9, 9, 9], fill: false, paths: vec![(vec![(1.0, 1.0), (3.0, 2.0)], false)] }];
-        assert_eq!(parse(&svg(4, 3, None, &l, "", 1.0)).unwrap(), (4, 3, l));
+        assert_eq!(parse(&svg(4, 3, None, &l, "", 1.0, false)).unwrap(), (4, 3, l));
     }
 
     #[test]
