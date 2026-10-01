@@ -190,14 +190,20 @@ fn run(a: &Args) -> Result<(), String> {
         let (px, w, h) = quant::shrink(&px, w, h, a.max);
         if a.lines { edges::vectorize(&px, w, h, a.blur, a.edges, a.min_area) } else { trace::vectorize(&quant::quantize(&px, w, h, a.colors, a.min_area), &px) }
     };
+    let svg_in = a.input.to_lowercase().ends_with(".svg");
     let (w, h, mut shapes) = trace::parse(&doc)?;
-    trace::smooth(&mut shapes, w, h);
+    if !svg_in {
+        trace::smooth(&mut shapes, w, h);
+    }
     eprintln!("{} shapes, {} paths", shapes.len(), shapes.iter().map(|s| s.paths.len()).sum::<usize>());
     let lines = shapes.iter().any(|s| !s.fill);
     let par = if lines && !a.set.iter().any(|s| s == "--par") { shapes.len().div_ceil(15).max(8) } else { a.par };
     let mk = |k: usize| {
         let mut an = anim::build(w, h, &shapes, k, par, a.pts);
         an.th = if lines { raster::NIGHT } else { raster::DARK };
+        if svg_in {
+            an.in_order();
+        }
         an
     };
     let an = mk(a.circles);

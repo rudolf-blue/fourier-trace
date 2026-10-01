@@ -102,6 +102,12 @@ impl Anim {
         if self.keep { self.col[self.tr[i].reg] } else { self.th.pen }
     }
 
+    pub fn in_order(&mut self) {
+        for r in 1..self.done.len() {
+            self.done[r] = self.done[r].max(self.done[r - 1]);
+        }
+    }
+
     pub fn shapes(&self) -> Vec<Shape> {
         (0..self.col.len())
             .map(|r| {
@@ -184,6 +190,16 @@ mod tests {
         assert_eq!(f.outlines, vec![0, 1]);
         assert!(f.fills.is_empty());
         assert_eq!(a.loops(0).len(), 3);
+    }
+
+    #[test]
+    fn in_order_fills() {
+        let big = Shape { col: [1; 3], fill: true, paths: vec![(circle(64, 40.0), true)] };
+        let mut a = build(&[big, reg(1, 1)], 16, 2);
+        assert!(a.done[1] < a.done[0]);
+        a.in_order();
+        assert_eq!(a.done[1], a.done[0]);
+        assert_eq!(a.frame(a.done[0]).fills, vec![0, 1]);
     }
 
     #[test]
