@@ -166,32 +166,33 @@ pub fn comps(lab: &[u8], w: usize, h: usize) -> (Vec<u32>, usize) {
 fn despeck(lab: &mut [u8], w: usize, h: usize, min: usize) {
     for _ in 0..4 {
         let (id, n) = comps(lab, w, h);
-        let mut size = vec![0usize; n];
-        for &c in &id {
+        let (mut size, mut cl) = (vec![0usize; n], vec![0u8; n]);
+        for (&c, &l) in id.iter().zip(lab.iter()) {
             size[c as usize] += 1;
+            cl[c as usize] = l;
         }
-        let mut to: Vec<Option<(usize, u8)>> = vec![None; n];
+        let key = |c: usize| (size[c], std::cmp::Reverse(c));
+        let mut to: Vec<usize> = (0..n).collect();
         for i in 0..lab.len() {
             let c = id[i] as usize;
-            if size[c] >= min {
-                continue;
-            }
-            for j in nb(i, w, h) {
-                let s = size[id[j] as usize];
-                if id[j] as usize != c && to[c].is_none_or(|(b, _)| s > b) {
-                    to[c] = Some((s, lab[j]));
+            if size[c] < min {
+                for j in nb(i, w, h).map(|j| id[j] as usize) {
+                    if key(j) > key(to[c]) {
+                        to[c] = j;
+                    }
                 }
             }
         }
-        let mut changed = false;
-        for i in 0..lab.len() {
-            if let Some((_, l)) = to[id[i] as usize] {
-                lab[i] = l;
-                changed = true;
-            }
+        let mut ord: Vec<usize> = (0..n).collect();
+        ord.sort_by_key(|&c| std::cmp::Reverse(key(c)));
+        for c in ord {
+            to[c] = to[to[c]];
         }
-        if !changed {
+        if (0..n).all(|c| to[c] == c) {
             break;
+        }
+        for (l, &c) in lab.iter_mut().zip(&id) {
+            *l = cl[to[c as usize]];
         }
     }
 }
@@ -279,6 +280,16 @@ mod tests {
     fn comps_counts() {
         let q = quantize(&halves(20, 20), 20, 20, 2, 1);
         assert_eq!(comps(&q.lab, 20, 20).1, 2);
+    }
+
+    #[test]
+    fn despeck_checkerboard() {
+        let mut lab: Vec<u8> = (0..400).map(|i| ((i % 20 + i / 20) % 2) as u8).collect();
+        despeck(&mut lab, 20, 20, 32);
+        let (id, n) = comps(&lab, 20, 20);
+        let mut size = vec![0; n];
+        id.iter().for_each(|&c| size[c as usize] += 1);
+        assert!(size.iter().all(|&s| s >= 32), "{size:?}");
     }
 
     #[test]
