@@ -72,7 +72,14 @@ fn d2(a: &[f32; 3], b: &[f32; 3]) -> f32 {
 }
 
 fn near(cs: &[[f32; 3]], p: &[f32; 3]) -> usize {
-    (0..cs.len()).min_by(|&i, &j| d2(&cs[i], p).total_cmp(&d2(&cs[j], p))).unwrap()
+    let (mut b, mut bd) = (0, f32::MAX);
+    for (i, c) in cs.iter().enumerate() {
+        let d = d2(c, p);
+        if d < bd {
+            (b, bd) = (i, d);
+        }
+    }
+    b
 }
 
 struct Rng(u64);
@@ -93,8 +100,12 @@ impl Rng {
 fn kmeans(px: &[[f32; 3]], k: usize) -> Vec<[f32; 3]> {
     let mut r = Rng(0x9e3779b97f4a7c15);
     let mut cs = vec![px[r.next() as usize % px.len()]];
+    let mut ds = vec![f32::MAX; px.len()];
     while cs.len() < k {
-        let ds: Vec<f32> = px.iter().map(|p| cs.iter().map(|c| d2(c, p)).fold(f32::MAX, f32::min)).collect();
+        let c = cs[cs.len() - 1];
+        for (d, p) in ds.iter_mut().zip(px) {
+            *d = d.min(d2(&c, p));
+        }
         let tot: f32 = ds.iter().sum();
         if tot == 0.0 {
             break;
@@ -190,7 +201,14 @@ pub fn quantize(img: &[Rgb], w: usize, h: usize, k: usize, min_area: usize) -> Q
     let step = (ok.len() / 20000).max(1);
     let samp: Vec<_> = ok.iter().step_by(step).copied().collect();
     let cs = kmeans(&samp, k);
-    let mut lab: Vec<u8> = ok.iter().map(|p| near(&cs, p) as u8).collect();
+    let mut lab = vec![0u8; ok.len()];
+    let n = ok.len().div_ceil(std::thread::available_parallelism().map_or(1, |n| n.get()));
+    std::thread::scope(|s| {
+        for (l, o) in lab.chunks_mut(n).zip(ok.chunks(n)) {
+            let cs = &cs;
+            s.spawn(move || l.iter_mut().zip(o).for_each(|(l, p)| *l = near(cs, p) as u8));
+        }
+    });
     despeck(&mut lab, w, h, min_area);
     // palette is the mean rgb of each label
     let mut sum = vec![[0u64; 4]; cs.len()];

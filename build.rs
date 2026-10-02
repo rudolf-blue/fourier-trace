@@ -18,7 +18,7 @@ fn main() {
         .is_ok_and(|s| s.success());
     let built = dir.join("wasm32-unknown-unknown/release/fourier_trace.wasm");
     if !ok || fs::copy(&built, &wasm).is_err() {
-        println!("cargo:warning=no wasm32 target: html export disabled (rustup target add wasm32-unknown-unknown)");
+        println!("cargo:warning=wasm player did not build, html export disabled (needs rustup target add wasm32-unknown-unknown)");
         fs::write(&wasm, b"").unwrap();
     }
 }

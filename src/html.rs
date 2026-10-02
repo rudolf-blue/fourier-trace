@@ -1,8 +1,8 @@
-use crate::anim::Anim;
-use crate::trace;
+use crate::trace::{self, Shape};
+use crate::Rgb;
 
-pub fn svg(a: &Anim) -> String {
-    trace::svg(a.w, a.h, Some(a.th.bg), &a.src, "", (a.w.max(a.h) as f64 / 800.0).max(0.5), true)
+pub fn svg(w: usize, h: usize, bg: Rgb, shapes: &[Shape]) -> String {
+    trace::svg(w, h, Some(bg), shapes, "", (w.max(h) as f64 / 800.0).max(0.5), true)
 }
 
 #[cfg(feature = "cli")]
@@ -22,14 +22,14 @@ fn b64(d: &[u8]) -> String {
 }
 
 #[cfg(feature = "cli")]
-pub fn page(a: &Anim, sec: f64, k: usize, par: usize, pts: usize, order: bool) -> Result<String, String> {
+pub fn page(a: &crate::anim::Anim, sec: f64, k: usize, par: usize, pts: usize, order: bool) -> Result<String, String> {
     if WASM.is_empty() {
         return Err("html needs the wasm32 target: rustup target add wasm32-unknown-unknown, then rebuild".into());
     }
     let bg = a.th.bg.map(|c| c as f64 / 255.0);
     Ok(format!(
         "<!doctype html><meta charset=utf-8><title>fourier-trace</title>\n<style>body{{margin:0;background:rgb({},{},{});overflow:hidden}}svg,canvas{{position:fixed;inset:0;width:100vw;height:100vh;display:block}}</style>\n{}\n<canvas></canvas>\n<script>\nconst P={{wasm:\"{}\",sec:{sec},k:{k},par:{par},pts:{pts},order:{},bg:[{},{},{}]}};\n{}</script>\n",
-        a.th.bg[0], a.th.bg[1], a.th.bg[2], svg(a), b64(WASM), order as u8, bg[0], bg[1], bg[2], JS
+        a.th.bg[0], a.th.bg[1], a.th.bg[2], svg(a.w, a.h, a.th.bg, &a.src), b64(WASM), order as u8, bg[0], bg[1], bg[2], JS
     ))
 }
 
@@ -143,8 +143,7 @@ mod web {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::anim::build;
-    use crate::trace::Shape;
+    use crate::anim::{build, Anim};
 
     fn anim() -> Anim {
         let l: Vec<_> = (0..64)
@@ -165,7 +164,8 @@ mod tests {
 
     #[test]
     fn static_svg() {
-        let s = svg(&anim());
+        let a = anim();
+        let s = svg(a.w, a.h, a.th.bg, &a.src);
         assert!(s.starts_with("<svg") && s.ends_with("</svg>"));
         assert!(s.contains("#c80000") && s.contains("#0000c8"));
     }
