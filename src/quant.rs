@@ -13,7 +13,7 @@ pub fn shrink(img: &[Rgb], w: usize, h: usize, max: usize) -> (Vec<Rgb>, usize, 
     if f == 1 {
         return (img.to_vec(), w, h);
     }
-    let (nw, nh) = ((w / f).max(1), (h / f).max(1));
+    let (nw, nh) = (w.div_ceil(f), h.div_ceil(f));
     let mut out = Vec::with_capacity(nw * nh);
     for y in 0..nh {
         for x in 0..nw {
@@ -288,5 +288,10 @@ mod tests {
         assert_eq!((w, h), (100, 1));
         assert_eq!(s.len(), 100);
         assert_eq!(s[0], [10, 20, 30]);
+        // the last column survives
+        let mut img = vec![[0u8; 3]; 601 * 600];
+        (0..600).for_each(|y| img[y * 601 + 600] = [255, 0, 0]);
+        let (s, w, _) = shrink(&img, 601, 600, 600);
+        assert_eq!((w, s[w - 1]), (301, [255, 0, 0]));
     }
 }

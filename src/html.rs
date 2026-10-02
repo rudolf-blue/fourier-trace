@@ -1,8 +1,8 @@
 use crate::trace::{self, Shape};
 use crate::Rgb;
 
-pub fn svg(w: usize, h: usize, bg: Rgb, shapes: &[Shape]) -> String {
-    trace::svg(w, h, Some(bg), shapes, "", (w.max(h) as f64 / 800.0).max(0.5), true)
+pub fn svg(w: usize, h: usize, bg: Rgb, shapes: &[Shape], curves: bool) -> String {
+    trace::svg(w, h, Some(bg), shapes, "", (w.max(h) as f64 / 800.0).max(0.5), curves)
 }
 
 #[cfg(feature = "cli")]
@@ -29,7 +29,7 @@ pub fn page(a: &crate::anim::Anim, sec: f64, k: usize, par: usize, pts: usize, o
     let bg = a.th.bg.map(|c| c as f64 / 255.0);
     Ok(format!(
         "<!doctype html><meta charset=utf-8><title>fourier-trace</title>\n<style>body{{margin:0;background:rgb({},{},{});overflow:hidden}}svg,canvas{{position:fixed;inset:0;width:100vw;height:100vh;display:block}}</style>\n{}\n<canvas></canvas>\n<script>\nconst P={{wasm:\"{}\",sec:{sec},k:{k},par:{par},pts:{pts},order:{},bg:[{},{},{}]}};\n{}</script>\n",
-        a.th.bg[0], a.th.bg[1], a.th.bg[2], svg(a.w, a.h, a.th.bg, &a.src), b64(WASM), order as u8, bg[0], bg[1], bg[2], JS
+        a.th.bg[0], a.th.bg[1], a.th.bg[2], svg(a.w, a.h, a.th.bg, &a.src, !order), b64(WASM), order as u8, bg[0], bg[1], bg[2], JS
     ))
 }
 
@@ -165,7 +165,7 @@ mod tests {
     #[test]
     fn static_svg() {
         let a = anim();
-        let s = svg(a.w, a.h, a.th.bg, &a.src);
+        let s = svg(a.w, a.h, a.th.bg, &a.src, true);
         assert!(s.starts_with("<svg") && s.ends_with("</svg>"));
         assert!(s.contains("#c80000") && s.contains("#0000c8"));
     }

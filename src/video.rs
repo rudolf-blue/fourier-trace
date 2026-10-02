@@ -66,6 +66,7 @@ pub fn render<W: Write>(a: &Anim, o: &Opts, out: &mut Sink<W>) -> io::Result<()>
     let n = (a.len * per).ceil() as usize;
     let at = |i: usize| (i as f64 / per).min(a.len);
     let sec = |i: usize| if i == n { 2.0 } else { 1.0 / o.fps as f64 };
+    let cs = |i: usize| if i == n { 200 } else { ((i + 1) * 100 / o.fps as usize) as u16 - (i * 100 / o.fps as usize) as u16 };
     let pal = if let Sink::Gif { e, .. } = out { Some(e.pal.clone()) } else { None };
     let state = || (Cache::new(Aa::new(w, h, a.th.bg, lw(w, h))), Aa::new(w, h, a.th.bg, lw(w, h)), pal.clone().map(|p| Enc::new(p, w)));
     let work = |(c, im, e): &mut (Cache<Aa>, Aa, Option<Enc>), (lo, hi): (usize, usize)| {
@@ -76,7 +77,7 @@ pub fn render<W: Write>(a: &Anim, o: &Opts, out: &mut Sink<W>) -> io::Result<()>
         (lo..hi)
             .map(|i| {
                 c.render(a, at(i), [s, 0.0, 0.0], im);
-                (e.as_mut().map_or_else(|| im.im.px.concat(), |e| e.encode(&im.im, sec(i))), sec(i))
+                (e.as_mut().map_or_else(|| im.im.px.concat(), |e| e.encode(&im.im, cs(i))), sec(i))
             })
             .collect::<Vec<_>>()
     };
@@ -149,9 +150,8 @@ impl Enc {
         self.prev = self.index(im);
     }
 
-    pub fn encode(&mut self, im: &Img, sec: f64) -> Vec<u8> {
+    pub fn encode(&mut self, im: &Img, d: u16) -> Vec<u8> {
         let px = self.index(im);
-        let d = (sec * 100.0).round().max(2.0) as u16;
         let (w, bits, t) = (self.w, gif::bits(self.pal.len() + 1), self.pal.len() as u8);
         let b = if self.prev.is_empty() {
             gif::image(&px, d, [0, 0, w as u16, (px.len() / w) as u16], None, bits, &mut self.dict)
@@ -183,20 +183,20 @@ impl Enc {
 }
 
 pub enum Sink<W: Write> {
-    Gif { g: Gif<W>, e: Enc },
-    Mp4 { ff: Child, fps: f64 },
+    Gif { g: Gif<W>, e: Enc, t: f64 },
+    Mp4 { ff: Child, fps: f64, t: f64 },
 }
 
 impl<W: Write> Sink<W> {
     pub fn gif(out: W, w: usize, h: usize, pal: Vec<Rgb>) -> io::Result<Self> {
         let mut p = pal.clone();
         p.push([0; 3]);
-        Ok(Sink::Gif { g: Gif::new(out, w as u16, h as u16, &p)?, e: Enc::new(pal, w) })
+        Ok(Sink::Gif { g: Gif::new(out, w as u16, h as u16, &p)?, e: Enc::new(pal, w), t: 0.0 })
     }
 
     pub fn put(&mut self, im: &Img, sec: f64) -> io::Result<()> {
         let b = match self {
-            Sink::Gif { e, .. } => e.encode(im, sec),
+            Sink::Gif { e, t, .. } => e.encode(im, (((*t + sec) * 100.0).round() - (*t * 100.0).round()).max(2.0) as u16),
             Sink::Mp4 { .. } => im.px.concat(),
         };
         self.raw(&b, sec)
@@ -204,9 +204,14 @@ impl<W: Write> Sink<W> {
 
     pub fn raw(&mut self, b: &[u8], sec: f64) -> io::Result<()> {
         match self {
-            Sink::Gif { g, .. } => g.raw(b),
-            Sink::Mp4 { ff, fps } => {
-                for _ in 0..((sec * *fps).round() as usize).max(1) {
+            Sink::Gif { g, t, .. } => {
+                *t += sec;
+                g.raw(b)
+            }
+            Sink::Mp4 { ff, fps, t } => {
+                let k = ((*t + sec) * *fps).round() - (*t * *fps).round();
+                *t += sec;
+                for _ in 0..k as usize {
                     ff.stdin.as_mut().unwrap().write_all(b)?;
                 }
                 Ok(())
@@ -255,13 +260,13 @@ pub fn mp4_sink<W: Write>(path: &str, w: usize, h: usize, fps: u32, fast: bool) 
         .stdin(Stdio::piped())
         .spawn()
         .map_err(|_| io::Error::new(io::ErrorKind::NotFound, "ffmpeg not found"))?;
-    Ok(Sink::Mp4 { ff, fps: fps as f64 })
+    Ok(Sink::Mp4 { ff, fps: fps as f64, t: 0.0 })
 }
 
 pub fn gif(a: &Anim, o: &Opts, out: impl Write) -> io::Result<()> {
     let (w, h, _) = dims(a.w, a.h, o.size);
     let mut s = Sink::gif(out, w, h, palette(a.th, &a.col))?;
-    render(a, o, &mut s)?;
+    render(a, &Opts { fps: o.fps.min(50), ..*o }, &mut s)?;
     s.finish()
 }
 

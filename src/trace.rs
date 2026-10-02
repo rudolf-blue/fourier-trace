@@ -39,7 +39,7 @@ pub fn vectorize(q: &Quant, img: &[Rgb]) -> String {
 pub fn svg(w: usize, h: usize, bg: Option<Rgb>, shapes: &[Shape], extra: &str, sw: f64, curves: bool) -> String {
     let mut s = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}">"#);
     if let Some(c) = bg {
-        write!(s, r#"<rect width="100%" height="100%" fill="{}"/>"#, hex(c)).unwrap();
+        write!(s, r#"<rect id="bg" width="100%" height="100%" fill="{}"/>"#, hex(c)).unwrap();
     }
     s.push_str(r#"<g fill-rule="evenodd" stroke-linejoin="round" stroke-width="0.5">"#);
     for sh in shapes {
@@ -172,14 +172,13 @@ fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
 }
 
 fn attr_raw<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
-    let pat = format!("{name}=");
     let mut from = 0;
-    while let Some(i) = tag[from..].find(&pat).map(|i| i + from) {
-        let q = tag[i + pat.len()..].chars().next()?;
-        if (i == 0 || tag[..i].ends_with(char::is_whitespace)) && (q == '"' || q == '\'') {
-            return tag[i + pat.len() + 1..].split(q).next();
+    while let Some(i) = tag[from..].find(name).map(|i| i + from) {
+        from = i + name.len();
+        let v = tag[from..].trim_start().strip_prefix('=').map(str::trim_start);
+        if let (true, Some(q @ ('"' | '\''))) = (i == 0 || tag[..i].ends_with(char::is_whitespace), v.and_then(|v| v.chars().next())) {
+            return v?[1..].split(q).next();
         }
-        from = i + pat.len();
     }
     None
 }
@@ -203,9 +202,9 @@ fn paint(v: &str, grads: &HashMap<String, Rgb>) -> Paint {
     if let Some(id) = v.strip_prefix("url(#").and_then(|r| r.split(')').next()) {
         return Some(Some(grads.get(id).copied().unwrap_or([128; 3])));
     }
-    if let Some(r) = v.strip_prefix("rgb(").and_then(|r| r.strip_suffix(')')) {
-        let c: Vec<u8> = r.split(',').filter_map(|x| x.trim().trim_end_matches('%').parse::<f64>().ok().map(|n| (if x.contains('%') { n * 255.0 / 100.0 } else { n }).round().clamp(0.0, 255.0) as u8)).collect();
-        return (c.len() == 3).then_some(Some([c[0], c[1], c[2]]));
+    if let Some(r) = v.strip_prefix("rgb(").or_else(|| v.strip_prefix("rgba(")).and_then(|r| r.strip_suffix(')')) {
+        let c: Vec<u8> = r.split([',', ' ', '/']).filter(|x| !x.is_empty()).take(3).filter_map(|x| x.trim_end_matches('%').parse::<f64>().ok().map(|n| (if x.ends_with('%') { n * 255.0 / 100.0 } else { n }).round().clamp(0.0, 255.0) as u8)).collect();
+        return <[u8; 3]>::try_from(c).ok().map(Some);
     }
     if let Some(&(_, c)) = named.iter().find(|(n, _)| v.eq_ignore_ascii_case(n)) {
         return Some(Some(c));
@@ -250,8 +249,13 @@ fn transform(v: &str) -> Mat {
 }
 
 // an element as path data
-fn outline(name: &str, tag: &str) -> Option<String> {
-    let n = |k: &str| attr(tag, k).and_then(|v| v.trim_end_matches("px").parse::<f64>().ok()).unwrap_or(0.0);
+fn outline(name: &str, tag: &str, vp: Pt) -> Option<String> {
+    let n = |k: &str| {
+        let v = attr(tag, k)?.trim_end_matches("px");
+        let pc = if matches!(k, "x" | "width" | "cx" | "rx" | "x1" | "x2") { vp.0 } else { vp.1 } / 100.0;
+        v.strip_suffix('%').map_or(v.parse::<f64>().ok(), |p| p.parse::<f64>().ok().map(|p| p * pc))
+    };
+    let n = |k: &str| n(k).unwrap_or(0.0);
     Some(match name {
         "path" => attr(tag, "d")?.to_string(),
         "rect" => format!("M{} {}h{}v{}h{}Z", n("x"), n("y"), n("width"), n("height"), -n("width")),
@@ -296,7 +300,7 @@ pub fn parse(s: &str) -> Result<(usize, usize, Vec<Shape>), String> {
         }
     }
     let mut out = vec![];
-    walk(s, ([1.0, 0.0, 0.0, 1.0, -vb[0], -vb[1]], None, None), &grads, &ids, &mut out, 0)?;
+    walk(s, ([1.0, 0.0, 0.0, 1.0, -vb[0], -vb[1]], None, None), &grads, &ids, (vb[2], vb[3]), &mut out, 0)?;
     Ok((vb[2].ceil() as usize, vb[3].ceil() as usize, out))
 }
 
@@ -322,7 +326,7 @@ fn element(s: &str, i: usize) -> &str {
     &s[i..]
 }
 
-fn walk(s: &str, base: (Mat, Paint, Paint), grads: &HashMap<String, Rgb>, ids: &HashMap<String, &str>, out: &mut Vec<Shape>, depth: usize) -> Result<(), String> {
+fn walk(s: &str, base: (Mat, Paint, Paint), grads: &HashMap<String, Rgb>, ids: &HashMap<String, &str>, vp: Pt, out: &mut Vec<Shape>, depth: usize) -> Result<(), String> {
     let mut stack = vec![base];
     let mut skip = 0;
     for t in s.split('<').skip(1) {
@@ -364,14 +368,15 @@ fn walk(s: &str, base: (Mat, Paint, Paint), grads: &HashMap<String, Rgb>, ids: &
                     Some(r) => r.split_once('>').map_or("", |x| x.1).rsplit_once("</symbol").map_or("", |x| x.0),
                     None => src,
                 };
-                walk(src, (mul(m, [1.0, 0.0, 0.0, 1.0, n("x"), n("y")]), fill, stroke), grads, ids, out, depth + 1)?;
+                walk(src, (mul(m, [1.0, 0.0, 0.0, 1.0, n("x"), n("y")]), fill, stroke), grads, ids, vp, out, depth + 1)?;
             }
             continue;
         }
-        if name == "rect" && attr(t, "width").is_some_and(|w| w.ends_with('%')) {
+        // our own background
+        if attr_raw(t, "id") == Some("bg") {
             continue;
         }
-        let Some(d) = outline(name, t) else { continue };
+        let Some(d) = outline(name, t, vp) else { continue };
         let (col, filled) = match (fill.unwrap_or(Some([0; 3])), stroke.flatten()) {
             (Some(c), _) => (c, true),
             (None, Some(c)) => (c, false),
@@ -830,6 +835,10 @@ mod tests {
         assert_eq!(paint("rgb(100%, 50%, 0%)", &HashMap::new()), Some(Some([255, 128, 0])));
         let g = r##"<svg viewBox="0 0 9 9"><linearGradient id="a"><stop offset="0"/></linearGradient><rect width="4" height="4" fill="url(#a)"/></svg>"##;
         assert_eq!(parse(g).unwrap().2[0].col, [0; 3]);
+        let hm = HashMap::new();
+        assert_eq!((paint("rgb(0)", &hm), paint("rgb(255 0 0)", &hm), paint("rgba(0,0,255,.5)", &hm)), (None, Some(Some([255, 0, 0])), Some(Some([0, 0, 255]))));
+        let (w, _, sh) = parse(r##"<svg viewBox = "0 0 50 20"><rect id="bg" width="100%" height="100%"/><rect width = "50%" height="100%" fill="red"/></svg>"##).unwrap();
+        assert_eq!((w, sh.len(), sh[0].paths[0].0[2]), (50, 1, (25.0, 20.0)));
     }
 
     #[test]

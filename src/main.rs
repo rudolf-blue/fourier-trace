@@ -132,10 +132,13 @@ fn is_clip(p: &str) -> bool {
 // every frame of a video as finished line art
 fn clip(a: &Args) -> Result<(), String> {
     let e = |e: std::io::Error| e.to_string();
-    let (mut ff, w, h, fps) = video::decode(&a.input, a.max).map_err(e)?;
-    let fps = if a.set.iter().any(|s| s == "--fps") { a.fps } else { fps.round().clamp(1.0, 60.0) as u32 };
-    let (ow, oh, s) = video::dims(w, h, a.size);
+    let (mut ff, w, h, src) = video::decode(&a.input, a.max).map_err(e)?;
+    let src = if src.is_finite() && src >= 1.0 { src } else { 30.0 };
     let o = a.out.as_deref().unwrap();
+    let fps = if a.set.iter().any(|s| s == "--fps") { a.fps } else { src.round().min(60.0) as u32 };
+    let fps = if o.ends_with(".gif") { fps.min(50) } else { fps };
+    let keep = src.min(fps as f64);
+    let (ow, oh, s) = video::dims(w, h, a.size);
     let th = raster::NIGHT;
     let mut sk = if o.ends_with(".gif") {
         video::Sink::gif(BufWriter::new(std::fs::File::create(o).map_err(e)?), ow, oh, video::palette(th, &edges::inks())).map_err(e)?
@@ -146,7 +149,10 @@ fn clip(a: &Args) -> Result<(), String> {
     let frames = std::iter::from_fn(move || {
         let mut px = vec![0u8; w * h * 3];
         std::io::Read::read_exact(&mut rd, &mut px).ok().map(|_| px)
-    });
+    })
+    .enumerate()
+    .filter(move |(i, _)| *i == 0 || (*i as f64 * keep / src).floor() != ((*i - 1) as f64 * keep / src).floor())
+    .map(|x| x.1);
     let mut last: Option<Vec<u8>> = None;
     let mut frames = frames;
     let chunks = std::iter::from_fn(move || {
@@ -185,10 +191,11 @@ fn clip(a: &Args) -> Result<(), String> {
             })
             .collect()
     };
+    let each = ow * oh * (4 + 48) + w * h * (48 + 40);
     let (t0, mut n) = (std::time::Instant::now(), 0);
-    video::par(chunks, usize::MAX, || raster::Aa::new(ow, oh, th.bg, video::lw(ow, oh)), work, |r| {
+    video::par(chunks, (1 << 30) / each, || raster::Aa::new(ow, oh, th.bg, video::lw(ow, oh)), work, |r| {
         for im in r.map_err(std::io::Error::other)? {
-            sk.put(&im, 1.0 / fps as f64)?;
+            sk.put(&im, 1.0 / keep)?;
             n += 1;
         }
         eprint!("\rframe {n}  {:.1} fps ", n as f64 / t0.elapsed().as_secs_f64());
@@ -248,7 +255,7 @@ fn run(a: &Args) -> Result<(), String> {
     };
     if let Some(o) = a.out.as_deref().filter(|o| o.ends_with(".svg")) {
         let bg = if lines { raster::NIGHT } else { raster::DARK }.bg;
-        std::fs::write(o, html::svg(w, h, bg, &shapes)).map_err(|e| e.to_string())?;
+        std::fs::write(o, html::svg(w, h, bg, &shapes, !svg_in)).map_err(|e| e.to_string())?;
         if !a.window && !a.tui {
             return Ok(());
         }

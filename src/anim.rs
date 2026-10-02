@@ -2,6 +2,8 @@ use crate::fft::{curve, terms, Term};
 use crate::raster::{Theme, DARK};
 use crate::trace::{perim, resample, Shape};
 use crate::{Pt, Rgb};
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 
 pub struct Trace {
     pub reg: usize,
@@ -28,11 +30,11 @@ pub struct Anim {
     pub th: Theme,
     pub keep: bool,
     pub src: Vec<Shape>,
+    pub order: bool,
 }
 
 #[derive(Default)]
 pub struct Frame {
-    pub fills: Vec<usize>,
     pub outlines: Vec<usize>,
     pub active: Vec<(usize, f64)>,
 }
@@ -55,17 +57,17 @@ pub fn build(w: usize, h: usize, shapes: &[Shape], k: usize, par: usize, m: usiz
     let mut ps = len.clone();
     ps.sort_by(f64::total_cmp);
     let mid = ps.get(ps.len() / 2).copied().unwrap_or(1.0).max(1e-9);
-    let mut a = Anim { w, h, done: vec![0.0; shapes.len()], col: shapes.iter().map(|s| s.col).collect(), tr: vec![], len: 0.0, th: DARK, keep, src: shapes.to_vec() };
+    let mut a = Anim { w, h, done: vec![0.0; shapes.len()], col: shapes.iter().map(|s| s.col).collect(), tr: vec![], len: 0.0, th: DARK, keep, src: shapes.to_vec(), order: false };
     let par = par.clamp(1, items.len().max(1));
-    let mut free = vec![0.0f64; par];
+    let mut free: BinaryHeap<Reverse<(u64, usize)>> = (0..par).map(|l| Reverse((0, l))).collect();
     for (i, (r, l, span)) in items.into_iter().enumerate() {
         let terms = terms(&l, k);
         let mut pts = curve(&terms, l.len());
         pts.truncate((l.len() as f64 * span) as usize + 1);
         let d = (len[i] / mid).sqrt().clamp(0.5, 2.5) * jitter(i);
-        let lane = (0..par).min_by(|&i, &j| free[i].total_cmp(&free[j])).unwrap();
-        let start = free[lane];
-        free[lane] += d;
+        let Reverse((t, lane)) = free.pop().unwrap();
+        let start = f64::from_bits(t);
+        free.push(Reverse(((start + d).to_bits(), lane)));
         a.done[r] = a.done[r].max(start + d);
         a.tr.push(Trace { reg: r, start, dur: d, span, terms, pts });
     }
@@ -81,17 +83,25 @@ fn jitter(i: usize) -> f64 {
 
 impl Anim {
     pub fn frame(&self, t: f64) -> Frame {
-        let mut f = Frame { fills: (0..self.done.len()).filter(|&r| self.done[r] <= t && !self.stroke(r)).collect(), ..Default::default() };
+        let mut f = Frame::default();
         for (i, tr) in self.tr.iter().enumerate() {
             if tr.start <= t && t < tr.end() {
                 f.active.push((i, (t - tr.start) / tr.dur));
-            } else if tr.end() <= t && (self.stroke(tr.reg) || self.done[tr.reg] > t) {
+            } else if tr.end() <= t && self.fixed(i) > t {
                 f.outlines.push(i);
             }
         }
         f.outlines.sort_by(|&i, &j| self.tr[i].end().total_cmp(&self.tr[j].end()));
-        f.fills.sort_by(|&i, &j| self.done[i].total_cmp(&self.done[j]));
         f
+    }
+
+    pub fn fixed(&self, i: usize) -> f64 {
+        let r = self.tr[i].reg;
+        match (self.stroke(r), self.order && r > 0) {
+            (false, _) => self.done[r],
+            (true, true) => self.tr[i].end().max(self.done[r - 1]),
+            (true, false) => self.tr[i].end(),
+        }
     }
 
     pub fn stroke(&self, r: usize) -> bool {
@@ -104,6 +114,7 @@ impl Anim {
     }
 
     pub fn in_order(&mut self) {
+        self.order = true;
         for r in 1..self.done.len() {
             self.done[r] = self.done[r].max(self.done[r - 1]);
         }
@@ -135,6 +146,10 @@ mod tests {
         super::build(100, 100, s, k, par, 256)
     }
 
+    fn fills(a: &Anim, t: f64) -> Vec<usize> {
+        crate::raster::events(a).into_iter().filter(|e| !e.2 && e.0 <= t).map(|e| e.1).collect()
+    }
+
     #[test]
     fn lanes_stay_full() {
         let regs: Vec<Shape> = (0..40).map(|i| reg(i as u8 % 3, 1)).collect();
@@ -156,10 +171,10 @@ mod tests {
         let a = build(&[reg(0, 1), reg(1, 1), reg(2, 1)], 16, 2);
         assert_eq!(a.col, vec![[1; 3], [2; 3], [3; 3]]);
         let (e0, e1) = (a.tr[0].end(), a.tr[1].end());
-        let f = a.frame(e0.min(e1) - 1e-6);
-        assert_eq!((f.fills.len(), f.active.len()), (0, 2));
-        assert!(a.frame(e0).fills.contains(&0));
-        assert_eq!(a.frame(a.len).fills.len(), 3);
+        let t = e0.min(e1) - 1e-6;
+        assert_eq!((fills(&a, t).len(), a.frame(t).active.len()), (0, 2));
+        assert!(fills(&a, e0).contains(&0));
+        assert_eq!(fills(&a, a.len).len(), 3);
         assert!(a.frame(a.len).active.is_empty());
     }
 
@@ -176,7 +191,7 @@ mod tests {
         let a = build(&[reg(0, 3)], 16, 1);
         let f = a.frame(a.tr[2].start + 0.01);
         assert_eq!(f.outlines, vec![0, 1]);
-        assert!(f.fills.is_empty());
+        assert!(fills(&a, a.tr[2].start + 0.01).is_empty());
         assert_eq!(a.loops(0).len(), 3);
     }
 
@@ -187,19 +202,18 @@ mod tests {
         assert!(a.done[1] < a.done[0]);
         a.in_order();
         assert_eq!(a.done[1], a.done[0]);
-        assert_eq!(a.frame(a.done[0]).fills, vec![0, 1]);
+        assert_eq!(fills(&a, a.done[0]), vec![0, 1]);
     }
 
     #[test]
     fn keep_outlines() {
         let mut a = build(&[reg(0, 1), reg(1, 1), reg(2, 1)], 16, 2);
         a.keep = true;
-        let f = a.frame(a.len);
-        assert!(f.fills.is_empty());
-        let mut o = f.outlines.clone();
-        o.sort();
-        assert_eq!(o, vec![0, 1, 2]);
-        assert!(f.outlines.windows(2).all(|w| a.tr[w[0]].end() <= a.tr[w[1]].end()));
+        assert!(fills(&a, a.len).is_empty() && a.frame(a.len).outlines.is_empty());
+        let e = crate::raster::events(&a);
+        assert_eq!(e.len(), 3);
+        assert!(e.iter().all(|e| e.2 && e.0 == a.tr[e.1].end()));
+        assert!(e.windows(2).all(|w| w[0].0 <= w[1].0));
     }
 
     #[test]
@@ -213,8 +227,7 @@ mod tests {
     fn empty() {
         let a = build(&[], 16, 8);
         assert_eq!(a.len, 0.0);
-        let f = a.frame(0.0);
-        assert!(f.fills.is_empty() && f.active.is_empty());
+        assert!(fills(&a, 0.0).is_empty() && a.frame(0.0).active.is_empty());
     }
 
     #[test]

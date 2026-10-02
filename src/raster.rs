@@ -235,13 +235,15 @@ pub fn still(a: &Anim, t: f64, v: Tf, p: &mut impl Plot) {
 }
 
 pub fn events(a: &Anim) -> Vec<(f64, usize, bool)> {
-    let mut e = vec![];
+    let (mut e, mut i) = (vec![], 0);
     for r in 0..a.col.len() {
+        let j = i + a.tr[i..].iter().take_while(|t| t.reg == r).count();
         if a.stroke(r) {
-            e.extend(a.tr.iter().enumerate().filter(|(_, t)| t.reg == r).map(|(i, t)| (t.end(), i, true)));
+            e.extend((i..j).map(|k| (a.fixed(k), k, true)));
         } else {
             e.push((a.done[r], r, false));
         }
+        i = j;
     }
     e.sort_by(|x, y| x.0.total_cmp(&y.0));
     e
@@ -270,7 +272,7 @@ fn done(a: &Anim, i: usize, v: Tf, p: &mut impl Plot) {
 
 pub fn moving(a: &Anim, f: &Frame, v: Tf, p: &mut impl Plot) {
     let sc = |q: &Pt| at(v, q);
-    for &i in f.outlines.iter().filter(|&&i| !a.stroke(a.tr[i].reg)) {
+    for &i in &f.outlines {
         done(a, i, v, p);
     }
     for &(i, ph) in &f.active {
@@ -449,6 +451,23 @@ mod tests {
         // the square is filled and the line stays drawn
         assert_eq!(full.im.px[25 * 100 + 25], [200, 0, 0]);
         assert!((68..72).map(|y| full.im.px[y * 100 + 50][1]).max().unwrap() > 90);
+    }
+
+    #[test]
+    fn strokes_stay_on_top() {
+        let sq: Vec<Pt> = vec![(5.0, 5.0), (95.0, 5.0), (95.0, 95.0), (5.0, 95.0)];
+        let line: Vec<Pt> = vec![(40.0, 50.0), (60.0, 50.0)];
+        let sh = vec![Shape { col: [200, 0, 0], fill: true, paths: vec![(sq, true)] }, Shape { col: [0, 200, 0], fill: false, paths: vec![(line, false)] }];
+        let mut a = build(100, 100, &sh, 64, 2, 256);
+        assert!(a.tr[1].end() < a.done[0]);
+        a.in_order();
+        assert_eq!(a.frame(a.tr[1].end()).outlines, vec![1]);
+        let mut c = Cache::new(Aa::new(100, 100, a.th.bg, 1.0));
+        let mut out = Aa::new(100, 100, a.th.bg, 1.0);
+        for t in [a.tr[1].end(), a.len] {
+            c.render(&a, t, [1.0, 0.0, 0.0], &mut out);
+        }
+        assert!((48..52).map(|y| out.im.px[y * 100 + 50][1]).max().unwrap() > 90);
     }
 
     #[test]

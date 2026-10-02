@@ -3,10 +3,6 @@ use std::io::{self, Write};
 
 pub struct Gif<W: Write> {
     w: W,
-    width: u16,
-    height: u16,
-    bits: u8,
-    dict: Dict,
 }
 
 // palette index bits for n colours
@@ -27,12 +23,7 @@ impl<W: Write> Gif<W> {
         w.write_all(&[0x21, 0xFF, 11])?;
         w.write_all(b"NETSCAPE2.0")?;
         w.write_all(&[3, 1, 0, 0, 0])?;
-        Ok(Gif { w, width, height, bits, dict: Dict::new() })
-    }
-
-    pub fn frame(&mut self, px: &[u8], delay: u16) -> io::Result<()> {
-        let b = image(px, delay, [0, 0, self.width, self.height], None, self.bits, &mut self.dict);
-        self.raw(&b)
+        Ok(Gif { w })
     }
 
     pub fn raw(&mut self, b: &[u8]) -> io::Result<()> {
@@ -175,8 +166,9 @@ mod tests {
         let pal: Vec<Rgb> = (0..13u8).map(|i| [i * 10, 0, 255 - i * 10]).collect();
         let mut buf = vec![];
         let mut g = Gif::new(&mut buf, 200, 150, &pal).unwrap();
-        g.frame(&px, 4).unwrap();
-        g.frame(&flat, 4).unwrap();
+        for f in [&px, &flat] {
+            g.raw(&image(f, 4, [0, 0, 200, 150], None, bits(13), &mut Dict::new())).unwrap();
+        }
         g.finish().unwrap();
         let mut o = ::gif::DecodeOptions::new();
         o.set_color_output(::gif::ColorOutput::Indexed);
@@ -192,7 +184,7 @@ mod tests {
         let px: Vec<u8> = (0..64).map(|i| (i % 2) as u8).collect();
         let mut buf = vec![];
         let mut g = Gif::new(&mut buf, 8, 8, &[[0; 3], [255; 3]]).unwrap();
-        g.frame(&px, 10).unwrap();
+        g.raw(&image(&px, 10, [0, 0, 8, 8], None, 1, &mut Dict::new())).unwrap();
         g.finish().unwrap();
         let mut o = ::gif::DecodeOptions::new();
         o.set_color_output(::gif::ColorOutput::Indexed);
