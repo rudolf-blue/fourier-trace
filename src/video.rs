@@ -322,7 +322,7 @@ mod tests {
                 (50.0 + 20.0 * a.cos(), 30.0 + 20.0 * a.sin())
             })
             .collect();
-        let a = build(100, 60, &[Shape { col: [200, 0, 0], fill: true, paths: vec![(l, true)] }], 16, 8, 256);
+        let a = build(100, 60, &[Shape { nz: false, col: [200, 0, 0], fill: true, paths: vec![(l, true)] }], 16, 8, 256);
         let mut buf = vec![];
         gif(&a, &Opts { size: 64, fps: 10, sec: 0.5 }, &mut buf).unwrap();
         assert_eq!(count_frames(&buf), (a.len * 5.0).ceil() as usize + 1);

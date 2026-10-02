@@ -67,9 +67,9 @@ impl Plot for Canvas {
         self.fg[i] = c;
     }
 
-    fn fill(&mut self, loops: &[Vec<Pt>], c: Rgb) {
+    fn fill(&mut self, loops: &[Vec<Pt>], c: Rgb, nz: bool) {
         let ls: Vec<Vec<Pt>> = loops.iter().map(|l| l.iter().map(|p| (p.0 + self.ox, p.1 + self.oy)).collect()).collect();
-        self.bg.scan(&ls, c);
+        self.bg.scan(&ls, c, nz);
     }
 }
 
@@ -197,19 +197,19 @@ mod tests {
     #[test]
     fn fills_are_dots() {
         let mut c = Canvas::new(4, 2, 0.0, 0.0, [0; 3]);
-        c.fill(&[vec![(0.0, 0.0), (8.0, 0.0), (8.0, 8.0), (0.0, 8.0)]], [7; 3]);
+        c.fill(&[vec![(0.0, 0.0), (8.0, 0.0), (8.0, 8.0), (0.0, 8.0)]], [7; 3], false);
         assert!((0..8).all(|i| c.cell(i) == ([0; 3], [7; 3], 0xff)));
         let mut c = Canvas::new(4, 2, 0.0, 0.0, [0; 3]);
-        c.fill(&[vec![(0.0, 0.0), (2.0, 0.0), (2.0, 1.0), (1.0, 1.0), (1.0, 4.0), (0.0, 4.0)]], [9; 3]);
+        c.fill(&[vec![(0.0, 0.0), (2.0, 0.0), (2.0, 1.0), (1.0, 1.0), (1.0, 4.0), (0.0, 4.0)]], [9; 3], false);
         assert_eq!(c.cell(0), ([0; 3], [9; 3], 0x01 | 0x02 | 0x04 | 0x40 | 0x08));
-        c.fill(&[vec![(1.0, 1.0), (2.0, 1.0), (2.0, 4.0), (1.0, 4.0)]], [5; 3]);
+        c.fill(&[vec![(1.0, 1.0), (2.0, 1.0), (2.0, 4.0), (1.0, 4.0)]], [5; 3], false);
         assert_eq!(c.cell(0), ([0; 3], [9; 3], 0x01 | 0x02 | 0x04 | 0x40 | 0x08));
     }
 
     #[test]
     fn cache_matches_full_draw() {
         let l: Vec<Pt> = (0..64).map(|i| (i as f64 / 64.0 * std::f64::consts::TAU).sin_cos()).map(|(s, c)| (20.0 + 15.0 * c, 20.0 + 15.0 * s)).collect();
-        let sh: Vec<Shape> = (0..3).map(|i| Shape { col: [9 * i + 1; 3], fill: true, paths: vec![(l.iter().map(|p| (p.0 + i as f64 * 3.0, p.1)).collect(), true)] }).collect();
+        let sh: Vec<Shape> = (0..3).map(|i| Shape { nz: false, col: [9 * i + 1; 3], fill: true, paths: vec![(l.iter().map(|p| (p.0 + i as f64 * 3.0, p.1)).collect(), true)] }).collect();
         let a = build(40, 40, &sh, 16, 1, 64);
         let mut c = Cache::new(Canvas::new(20, 10, 0.0, 0.0, a.th.bg));
         let mut out = Canvas::new(20, 10, 0.0, 0.0, a.th.bg);

@@ -19,7 +19,7 @@ pub trait Plot {
         1.0
     }
     fn dot(&mut self, x: f64, y: f64, c: Rgb);
-    fn fill(&mut self, loops: &[Vec<Pt>], c: Rgb);
+    fn fill(&mut self, loops: &[Vec<Pt>], c: Rgb, nz: bool);
 
     fn line(&mut self, a: Pt, b: Pt, c: Rgb) {
         let n = (b.0 - a.0).abs().max((b.1 - a.1).abs()).ceil().max(1.0) as usize;
@@ -64,7 +64,7 @@ impl Img {
         Img { w, h, px: vec![c; w * h] }
     }
 
-    pub fn scan(&mut self, loops: &[Vec<Pt>], c: Rgb) {
+    pub fn scan(&mut self, loops: &[Vec<Pt>], c: Rgb, nz: bool) {
         let ys = loops.iter().flatten().map(|p| p.1);
         let (y0, y1) = ys.fold((f64::MAX, f64::MIN), |(a, b), y| (a.min(y), b.max(y)));
         for y in (y0.max(0.0) as usize)..(y1.max(0.0).ceil() as usize).min(self.h) {
@@ -75,15 +75,20 @@ impl Img {
                     let (a, b) = (l[i], l[(i + 1) % l.len()]);
                     if (a.1 <= yc) != (b.1 <= yc) {
                         // same x whichever way a shared edge is walked
-                        let (a, b) = if a.1 < b.1 { (a, b) } else { (b, a) };
-                        xs.push(a.0 + (yc - a.1) / (b.1 - a.1) * (b.0 - a.0));
+                        let (a, b, dir) = if a.1 < b.1 { (a, b, 1) } else { (b, a, -1) };
+                        xs.push((a.0 + (yc - a.1) / (b.1 - a.1) * (b.0 - a.0), dir));
                     }
                 }
             }
-            xs.sort_by(f64::total_cmp);
-            for p in xs.chunks_exact(2) {
-                let x0 = (p[0] - 0.5).ceil().max(0.0) as usize;
-                let x1 = ((p[1] - 0.5).ceil().max(0.0) as usize).min(self.w);
+            xs.sort_by(|p, q| p.0.total_cmp(&q.0));
+            let mut wind = 0;
+            for p in xs.windows(2) {
+                wind += p[0].1;
+                if if nz { wind == 0 } else { wind % 2 == 0 } {
+                    continue;
+                }
+                let x0 = (p[0].0 - 0.5).ceil().max(0.0) as usize;
+                let x1 = ((p[1].0 - 0.5).ceil().max(0.0) as usize).min(self.w);
                 for x in x0..x1 {
                     self.px[y * self.w + x] = c;
                 }
@@ -101,8 +106,8 @@ impl Plot for Img {
         }
     }
 
-    fn fill(&mut self, loops: &[Vec<Pt>], c: Rgb) {
-        self.scan(loops, c);
+    fn fill(&mut self, loops: &[Vec<Pt>], c: Rgb, nz: bool) {
+        self.scan(loops, c, nz);
         // stroke the edge too so neighbours meet
         for l in loops {
             self.path(l, true, c, 1.0);
@@ -190,8 +195,8 @@ impl Plot for Aa {
         self.path(&[a, b], false, c, 1.0);
     }
 
-    fn fill(&mut self, loops: &[Vec<Pt>], c: Rgb) {
-        self.im.scan(loops, c);
+    fn fill(&mut self, loops: &[Vec<Pt>], c: Rgb, nz: bool) {
+        self.im.scan(loops, c, nz);
         // one soft pixel around the edge
         for l in loops {
             self.path(l, true, c, 1.0 / self.lw);
@@ -259,7 +264,7 @@ fn bake(a: &Anim, e: (f64, usize, bool), v: Tf, p: &mut impl Plot) {
 
 fn paint(a: &Anim, r: usize, v: Tf, p: &mut impl Plot) {
     let ls: Vec<Vec<Pt>> = a.loops(r).iter().map(|l| l.iter().map(|q| at(v, q)).collect()).collect();
-    p.fill(&ls, a.col[r]);
+    p.fill(&ls, a.col[r], a.src[r].nz);
 }
 
 fn done(a: &Anim, i: usize, v: Tf, p: &mut impl Plot) {
@@ -372,14 +377,20 @@ mod tests {
     #[test]
     fn fill_square() {
         let mut im = Img::new(10, 10, [0; 3]);
-        im.fill(&[sq(2.0, 6.0)], [9; 3]);
+        im.fill(&[sq(2.0, 6.0)], [9; 3], false);
         assert_eq!(count(&im, [9; 3]), 25);
     }
 
     #[test]
     fn fill_hole() {
         let mut im = Img::new(10, 10, [0; 3]);
-        im.fill(&[sq(0.0, 10.0), sq(3.0, 7.0)], [9; 3]);
+        im.fill(&[sq(0.0, 10.0), sq(3.0, 7.0)], [9; 3], false);
+        assert_eq!(count(&im, [9; 3]), 91);
+        let mut im = Img::new(10, 10, [0; 3]);
+        im.fill(&[sq(0.0, 10.0), sq(3.0, 7.0)], [9; 3], true);
+        assert_eq!(count(&im, [9; 3]), 100);
+        let mut im = Img::new(10, 10, [0; 3]);
+        im.fill(&[sq(0.0, 10.0), sq(3.0, 7.0).into_iter().rev().collect()], [9; 3], true);
         assert_eq!(count(&im, [9; 3]), 91);
     }
 
@@ -398,7 +409,7 @@ mod tests {
                 (50.0 + 20.0 * a.cos(), 50.0 + 20.0 * a.sin())
             })
             .collect();
-        let a = build(100, 100, &[Shape { col: [200, 0, 0], fill: true, paths: vec![(l, true)] }], 16, 1, 256);
+        let a = build(100, 100, &[Shape { nz: false, col: [200, 0, 0], fill: true, paths: vec![(l, true)] }], 16, 1, 256);
         let mut im = Img::new(100, 100, DARK.bg);
         draw(&a, 0.5, [1.0, 0.0, 0.0], &mut im);
         assert!(count(&im, DARK.pen) > 20 && count(&im, DARK.arm) > 0);
@@ -416,7 +427,7 @@ mod tests {
                 (50.0 + 20.0 * a.cos(), 50.0 + 20.0 * a.sin())
             })
             .collect();
-        let regs: Vec<Shape> = (0..4).map(|c| Shape { col: [[200, 0, 0], [0, 0, 200]][c % 2], fill: true, paths: vec![(l.iter().map(|p| (p.0 + c as f64, p.1)).collect(), true)] }).collect();
+        let regs: Vec<Shape> = (0..4).map(|c| Shape { nz: false, col: [[200, 0, 0], [0, 0, 200]][c % 2], fill: true, paths: vec![(l.iter().map(|p| (p.0 + c as f64, p.1)).collect(), true)] }).collect();
         let mut a = build(100, 100, &regs, 16, 1, 256);
         a.th = NIGHT;
         for keep in [true, false] {
@@ -437,7 +448,7 @@ mod tests {
     fn mixed_fills_and_strokes() {
         let sq: Vec<Pt> = vec![(10.0, 10.0), (40.0, 10.0), (40.0, 40.0), (10.0, 40.0)];
         let line: Vec<Pt> = (0..30).map(|i| (5.0 + i as f64 * 3.0, 70.0)).collect();
-        let sh = vec![Shape { col: [200, 0, 0], fill: true, paths: vec![(sq, true)] }, Shape { col: [0, 200, 0], fill: false, paths: vec![(line, false)] }];
+        let sh = vec![Shape { nz: false, col: [200, 0, 0], fill: true, paths: vec![(sq, true)] }, Shape { nz: false, col: [0, 200, 0], fill: false, paths: vec![(line, false)] }];
         let a = build(100, 100, &sh, 64, 1, 256);
         assert!(!a.keep && !a.stroke(0) && a.stroke(1));
         let mut c = Cache::new(Aa::new(100, 100, a.th.bg, 1.0));
@@ -457,7 +468,7 @@ mod tests {
     fn strokes_stay_on_top() {
         let sq: Vec<Pt> = vec![(5.0, 5.0), (95.0, 5.0), (95.0, 95.0), (5.0, 95.0)];
         let line: Vec<Pt> = vec![(40.0, 50.0), (60.0, 50.0)];
-        let sh = vec![Shape { col: [200, 0, 0], fill: true, paths: vec![(sq, true)] }, Shape { col: [0, 200, 0], fill: false, paths: vec![(line, false)] }];
+        let sh = vec![Shape { nz: false, col: [200, 0, 0], fill: true, paths: vec![(sq, true)] }, Shape { nz: false, col: [0, 200, 0], fill: false, paths: vec![(line, false)] }];
         let mut a = build(100, 100, &sh, 64, 2, 256);
         assert!(a.tr[1].end() < a.done[0]);
         a.in_order();

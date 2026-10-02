@@ -139,7 +139,7 @@ mod tests {
     }
 
     fn reg(c: u8, n: usize) -> Shape {
-        Shape { col: [c + 1; 3], fill: true, paths: (0..n).map(|i| (circle(64, 10.0 + i as f64), true)).collect() }
+        Shape { nz: false, col: [c + 1; 3], fill: true, paths: (0..n).map(|i| (circle(64, 10.0 + i as f64), true)).collect() }
     }
 
     fn build(s: &[Shape], k: usize, par: usize) -> Anim {
@@ -180,7 +180,7 @@ mod tests {
 
     #[test]
     fn longer_loops_take_longer() {
-        let big = Shape { col: [1; 3], fill: true, paths: vec![(circle(64, 40.0), true)] };
+        let big = Shape { nz: false, col: [1; 3], fill: true, paths: vec![(circle(64, 40.0), true)] };
         let a = build(&[big, reg(1, 1), reg(2, 1)], 16, 1);
         assert!(a.tr[0].dur > a.tr[1].dur);
         assert_eq!(a.tr[1].start, a.tr[0].end());
@@ -197,7 +197,7 @@ mod tests {
 
     #[test]
     fn in_order_fills() {
-        let big = Shape { col: [1; 3], fill: true, paths: vec![(circle(64, 40.0), true)] };
+        let big = Shape { nz: false, col: [1; 3], fill: true, paths: vec![(circle(64, 40.0), true)] };
         let mut a = build(&[big, reg(1, 1)], 16, 2);
         assert!(a.done[1] < a.done[0]);
         a.in_order();
@@ -238,7 +238,7 @@ mod tests {
 
     #[test]
     fn open_stroke_drawn_once() {
-        let line = Shape { col: [1; 3], fill: false, paths: vec![((0..40).map(|i| (10.0 + i as f64, 20.0)).collect(), false)] };
+        let line = Shape { nz: false, col: [1; 3], fill: false, paths: vec![((0..40).map(|i| (10.0 + i as f64, 20.0)).collect(), false)] };
         let a = build(&[line], 256, 1);
         assert!(a.keep && a.tr[0].span == 0.5);
         let (p, q) = (a.tr[0].pts[0], *a.tr[0].pts.last().unwrap());

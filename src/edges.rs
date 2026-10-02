@@ -252,7 +252,7 @@ pub fn vectorize(px: &[Rgb], w: usize, h: usize, sigma: f64, frac: f64, min: usi
                 }
             }
             let l = c.iter().map(|&i| ((i % w) as f64 + 0.5, (i / w) as f64 + 0.5)).collect();
-            Shape { col: ink(s), fill: false, paths: vec![(l, closed)] }
+            Shape { nz: false, col: ink(s), fill: false, paths: vec![(l, closed)] }
         })
         .collect();
     (svg(w, h, None, &shapes, "", 1.0, false), mk)

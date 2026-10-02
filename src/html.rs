@@ -152,7 +152,7 @@ mod tests {
                 (50.0 + 20.0 * a.cos(), 50.0 + 20.0 * a.sin())
             })
             .collect();
-        let regs = [Shape { col: [200, 0, 0], fill: true, paths: vec![(l.clone(), true)] }, Shape { col: [0, 0, 200], fill: true, paths: vec![(l, true)] }];
+        let regs = [Shape { nz: false, col: [200, 0, 0], fill: true, paths: vec![(l.clone(), true)] }, Shape { nz: false, col: [0, 0, 200], fill: true, paths: vec![(l, true)] }];
         build(100, 100, &regs, 16, 8, 256)
     }
 

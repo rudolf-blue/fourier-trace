@@ -68,7 +68,7 @@ mod tests {
                 (50.0 + 20.0 * a.cos(), 50.0 + 20.0 * a.sin())
             })
             .collect::<Vec<_>>();
-        let regs: Vec<_> = (0..3).map(|_| Shape { col: [0; 3], fill: true, paths: vec![(l.clone(), true)] }).collect();
+        let regs: Vec<_> = (0..3).map(|_| Shape { nz: false, col: [0; 3], fill: true, paths: vec![(l.clone(), true)] }).collect();
         build(100, 100, &regs, k, 1, 256)
     }
 

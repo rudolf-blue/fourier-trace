@@ -7,6 +7,7 @@ use std::fmt::Write;
 pub struct Shape {
     pub col: Rgb,
     pub fill: bool,
+    pub nz: bool,
     pub paths: Vec<(Vec<Pt>, bool)>,
 }
 
@@ -30,7 +31,7 @@ pub fn vectorize(q: &Quant, img: &[Rgb]) -> String {
                 let o = oklab(img[i]);
                 [0, 1, 2].map(|j| s[j] + o[j] as f64)
             });
-            Shape { col: from_oklab(s.map(|v| (v / ps.len() as f64) as f32)), fill: true, paths }
+            Shape { nz: false, col: from_oklab(s.map(|v| (v / ps.len() as f64) as f32)), fill: true, paths }
         })
         .collect();
     svg(q.w, q.h, None, &shapes, "", 1.0, false)
@@ -59,7 +60,8 @@ pub fn svg(w: usize, h: usize, bg: Option<Rgb>, shapes: &[Shape], extra: &str, s
         }
         let (c, d) = (hex(sh.col), pen.d);
         if sh.fill {
-            write!(s, r#"<path fill="{c}" stroke="{c}" d="{d}"{extra}/>"#).unwrap();
+            let nz = if sh.nz { r#" fill-rule="nonzero""# } else { "" };
+            write!(s, r#"<path fill="{c}" stroke="{c}"{nz} d="{d}"{extra}/>"#).unwrap();
         } else {
             write!(s, r#"<path fill="none" stroke="{c}" stroke-width="{sw}" d="{d}"{extra}/>"#).unwrap();
         }
@@ -300,7 +302,7 @@ pub fn parse(s: &str) -> Result<(usize, usize, Vec<Shape>), String> {
         }
     }
     let mut out = vec![];
-    walk(s, ([1.0, 0.0, 0.0, 1.0, -vb[0], -vb[1]], None, None), &grads, &ids, (vb[2], vb[3]), &mut out, 0)?;
+    walk(s, ([1.0, 0.0, 0.0, 1.0, -vb[0], -vb[1]], None, None, true), &grads, &ids, (vb[2], vb[3]), &mut out, 0)?;
     Ok((vb[2].ceil() as usize, vb[3].ceil() as usize, out))
 }
 
@@ -326,7 +328,7 @@ fn element(s: &str, i: usize) -> &str {
     &s[i..]
 }
 
-fn walk(s: &str, base: (Mat, Paint, Paint), grads: &HashMap<String, Rgb>, ids: &HashMap<String, &str>, vp: Pt, out: &mut Vec<Shape>, depth: usize) -> Result<(), String> {
+fn walk(s: &str, base: (Mat, Paint, Paint, bool), grads: &HashMap<String, Rgb>, ids: &HashMap<String, &str>, vp: Pt, out: &mut Vec<Shape>, depth: usize) -> Result<(), String> {
     let mut stack = vec![base];
     let mut skip = 0;
     for t in s.split('<').skip(1) {
@@ -348,15 +350,15 @@ fn walk(s: &str, base: (Mat, Paint, Paint), grads: &HashMap<String, Rgb>, ids: &
         if skip > 0 || name.starts_with(['?', '!']) {
             continue;
         }
-        let (pm, pf, ps) = stack[stack.len() - 1];
+        let (pm, pf, ps, pn) = stack[stack.len() - 1];
+        let nz = attr(t, "fill-rule").map_or(pn, |v| v != "evenodd");
         let m = attr(t, "transform").map_or(pm, |v| mul(pm, transform(v)));
         let (fill, stroke) = (attr(t, "fill").and_then(|v| paint(v, grads)).or(pf), attr(t, "stroke").and_then(|v| paint(v, grads)).or(ps));
         if matches!(name, "g" | "svg" | "a") {
             if open && name != "svg" {
-                stack.push((m, fill, stroke));
+                stack.push((m, fill, stroke, nz));
             } else if open {
-                stack[0].1 = fill;
-                stack[0].2 = stroke;
+                (stack[0].1, stack[0].2, stack[0].3) = (fill, stroke, nz);
             }
             continue;
         }
@@ -368,7 +370,7 @@ fn walk(s: &str, base: (Mat, Paint, Paint), grads: &HashMap<String, Rgb>, ids: &
                     Some(r) => r.split_once('>').map_or("", |x| x.1).rsplit_once("</symbol").map_or("", |x| x.0),
                     None => src,
                 };
-                walk(src, (mul(m, [1.0, 0.0, 0.0, 1.0, n("x"), n("y")]), fill, stroke), grads, ids, vp, out, depth + 1)?;
+                walk(src, (mul(m, [1.0, 0.0, 0.0, 1.0, n("x"), n("y")]), fill, stroke, nz), grads, ids, vp, out, depth + 1)?;
             }
             continue;
         }
@@ -384,7 +386,7 @@ fn walk(s: &str, base: (Mat, Paint, Paint), grads: &HashMap<String, Rgb>, ids: &
         };
         let paths = path(&d, (0.0, 0.0))?.into_iter().map(|(l, c)| (l.into_iter().map(|p| (m[0] * p.0 + m[2] * p.1 + m[4], m[1] * p.0 + m[3] * p.1 + m[5])).collect::<Vec<Pt>>(), c)).filter(|(l, _)| l.iter().any(|p| *p != l[0])).collect::<Vec<_>>();
         if !paths.is_empty() {
-            out.push(Shape { col, fill: filled, paths });
+            out.push(Shape { col, fill: filled, nz, paths });
         }
     }
     Ok(())
@@ -802,9 +804,9 @@ mod tests {
 
     #[test]
     fn svg_round_trip() {
-        let f = vec![Shape { col: [1, 2, 3], fill: true, paths: vec![(vec![(0.0, 0.0), (2.5, 0.0), (2.5, 1.0)], true)] }];
+        let f = vec![Shape { nz: false, col: [1, 2, 3], fill: true, paths: vec![(vec![(0.0, 0.0), (2.5, 0.0), (2.5, 1.0)], true)] }];
         assert_eq!(parse(&svg(4, 3, Some([0; 3]), &f, "", 1.0, false)).unwrap(), (4, 3, f));
-        let l = vec![Shape { col: [9, 9, 9], fill: false, paths: vec![(vec![(1.0, 1.0), (3.0, 2.0)], false)] }];
+        let l = vec![Shape { nz: false, col: [9, 9, 9], fill: false, paths: vec![(vec![(1.0, 1.0), (3.0, 2.0)], false)] }];
         assert_eq!(parse(&svg(4, 3, None, &l, "", 1.0, false)).unwrap(), (4, 3, l));
     }
 
@@ -839,6 +841,10 @@ mod tests {
         assert_eq!((paint("rgb(0)", &hm), paint("rgb(255 0 0)", &hm), paint("rgba(0,0,255,.5)", &hm)), (None, Some(Some([255, 0, 0])), Some(Some([0, 0, 255]))));
         let (w, _, sh) = parse(r##"<svg viewBox = "0 0 50 20"><rect id="bg" width="100%" height="100%"/><rect width = "50%" height="100%" fill="red"/></svg>"##).unwrap();
         assert_eq!((w, sh.len(), sh[0].paths[0].0[2]), (50, 1, (25.0, 20.0)));
+        let (_, _, sh) = parse(r##"<svg viewBox="0 0 9 9"><path d="M0 0h1v1z"/><g fill-rule="evenodd"><path d="M0 0h1v1z"/></g></svg>"##).unwrap();
+        assert_eq!((sh[0].nz, sh[1].nz), (true, false));
+        let (_, _, back) = parse(&svg(9, 9, None, &sh, "", 0.5, false)).unwrap();
+        assert_eq!((back[0].nz, back[1].nz), (true, false));
     }
 
     #[test]
