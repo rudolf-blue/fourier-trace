@@ -15,6 +15,7 @@ pub enum Ev {
     Up,
     Scroll(f64, f64, f64),
     Zoom(f64, f64, f64),
+    Expose,
 }
 
 pub fn fit(aw: usize, ah: usize, w: f64, h: f64) -> (usize, usize, f64) {
@@ -134,6 +135,7 @@ pub fn run(mk: &dyn Fn(usize) -> Anim, k: usize, sec: f64, title: &str) -> io::R
                     }
                 }
                 Ev::Up => mouse = None,
+                Ev::Expose => shown = None,
             }
         }
         p.tick(&a, sec);
@@ -153,7 +155,7 @@ pub fn run(mk: &dyn Fn(usize) -> Anim, k: usize, sec: f64, title: &str) -> io::R
         let v = [z, drawn.x * a.w as f64 * z, drawn.y * a.h as f64 * z];
         let r = [(view.x - drawn.x) / drawn.w(), (view.y - drawn.y) / drawn.w(), view.w() / drawn.w(), view.w() / drawn.w()];
         let (c, im) = canvas.as_mut().unwrap();
-        let now = Some((p.t, v, r));
+        let now = Some((p.t, v, r, (bw, bh, sc)));
         if now != shown {
             c.render(&a, p.t, v, im);
             os.show(&im.im.px, iw, ih, r, p.t / a.len.max(1e-9));
@@ -585,6 +587,10 @@ mod os {
                     return Err(io::Error::other("no X display"));
                 }
                 let scr = XDefaultScreen(dpy);
+                // frames are 32-bit 0RGB pixels
+                if XDefaultDepth(dpy, scr) < 24 {
+                    return Err(io::Error::other("X display is not 24-bit colour"));
+                }
                 let (w, h, _) = fit(aw, ah, XDisplayWidth(dpy, scr) as f64 * 0.85, XDisplayHeight(dpy, scr) as f64 * 0.85);
                 let bg = xrgb_of(bg);
                 let win = XCreateSimpleWindow(dpy, XRootWindow(dpy, scr), 0, 0, w as c_uint, h as c_uint, 0, 0, bg);
@@ -627,6 +633,7 @@ mod os {
                         }
                         5 if b.button == 1 => out.push(Ev::Up),
                         6 => out.push(Ev::Drag(x, y)),
+                        12 => out.push(Ev::Expose),
                         22 => {
                             let c = &*(e.as_ptr() as *const Conf);
                             self.size = (c.w as f64, c.h as f64);
@@ -827,6 +834,10 @@ mod os {
                 let d = ((w >> 16) & 0xffff) as i16 as f64;
                 let (mx, my) = EVS.with(|e| (e.borrow().1, e.borrow().2));
                 Some(Ev::Scroll(-d / 3.0, mx, my))
+            }
+            0x0f => {
+                EVS.with(|e| e.borrow_mut().0.push(Ev::Expose));
+                return unsafe { DefWindowProcW(h, m, w, l) };
             }
             _ => return unsafe { DefWindowProcW(h, m, w, l) },
         };

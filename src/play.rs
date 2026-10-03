@@ -27,7 +27,7 @@ impl Player {
             'p' => self.t = if self.t - self.t.floor() > 0.1 { self.t.floor() } else { (self.t.floor() - 1.0).max(0.0) },
             'r' => self.t = 0.0,
             ']' | '[' => {
-                self.k = if c == ']' { (self.k * 2).min(4096) } else { (self.k / 2).max(2) };
+                self.k = if c == ']' { self.k.saturating_mul(2).min(4096) } else { (self.k / 2).max(2) };
                 *a = mk(self.k);
             }
             _ => {}

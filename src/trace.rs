@@ -273,6 +273,9 @@ fn outline(name: &str, tag: &str, vp: Pt) -> Option<String> {
 }
 
 pub fn parse(s: &str) -> Result<(usize, usize, Vec<Shape>), String> {
+    if s.rfind('<') > s.rfind('>') {
+        return Err("svg: the file is cut off".into());
+    }
     let root = s.split("<svg").nth(1).ok_or("svg: no <svg>")?;
     let root = root.split('>').next().unwrap_or("");
     let vb: Vec<f64> = match attr_raw(root, "viewBox") {
@@ -834,6 +837,7 @@ mod tests {
         let one = |d: &str| parse(&format!(r##"<svg viewBox="0 0 99 99"><path fill="#fff" d="{d}"/></svg>"##));
         assert_eq!(one("M1E1 2e0L3 4").unwrap().2[0].paths[0].0[0], (10.0, 2.0));
         assert!(one("M0 0Linf 4").is_err() && one("M0 0LNaN 4").is_err());
+        assert_eq!(parse(r#"<svg viewBox="0 0 9 9"><rect width="10""#).err().as_deref(), Some("svg: the file is cut off"));
         assert_eq!(paint("rgb(100%, 50%, 0%)", &HashMap::new()), Some(Some([255, 128, 0])));
         let g = r##"<svg viewBox="0 0 9 9"><linearGradient id="a"><stop offset="0"/></linearGradient><rect width="4" height="4" fill="url(#a)"/></svg>"##;
         assert_eq!(parse(g).unwrap().2[0].col, [0; 3]);

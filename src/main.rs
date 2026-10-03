@@ -68,7 +68,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             continue;
         }
         let n: f64 = v.parse().map_err(|_| format!("bad number: {s} {v}"))?;
-        if !n.is_finite() || n <= 0.0 {
+        if !n.is_finite() || n < 0.0 || (n == 0.0 && s != "--min-area") {
             return Err(format!("{s} must be a positive number"));
         }
         a.set.push(s.clone());
@@ -76,7 +76,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             // labels are one byte per pixel
             "--colors" => a.colors = (n as usize).clamp(2, u8::MAX as usize + 1),
             "--min-area" => a.min_area = n as usize,
-            "--circles" => a.circles = (n as usize).max(2),
+            "--circles" => a.circles = (n as usize).clamp(2, 4096),
             "--par" => a.par = (n as usize).clamp(1, 100_000),
             "--pts" => a.pts = (n as usize).clamp(8, 4096).next_power_of_two(),
             "--max" => a.max = (n as usize).max(16),
@@ -95,7 +95,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
     let clip = is_clip(&a.input);
     if clip {
         a.lines = true;
-        if !a.out.as_ref().is_some_and(|o| o.ends_with(".mp4") || o.ends_with(".gif")) {
+        if !a.out.as_ref().is_some_and(|o| is(o, ".mp4") || is(o, ".gif")) {
             return Err("video input needs -o out.mp4 or out.gif".into());
         }
         if dflt(&a, "--max") {
@@ -117,16 +117,19 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         }
     }
     if let Some(o) = &a.out {
-        if ![".html", ".svg", ".gif", ".mp4"].iter().any(|e| o.ends_with(e)) {
+        if ![".html", ".svg", ".gif", ".mp4"].iter().any(|e| is(o, e)) {
             return Err(format!("{o}: use .html, .svg, .gif or .mp4"));
         }
     }
     Ok(a)
 }
 
+fn is(p: &str, e: &str) -> bool {
+    p.to_lowercase().ends_with(e)
+}
+
 fn is_clip(p: &str) -> bool {
-    let p = p.to_lowercase();
-    [".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v", ".gif"].iter().any(|e| p.ends_with(e))
+    [".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v", ".gif"].iter().any(|e| is(p, e))
 }
 
 // every frame of a video as finished line art
@@ -136,11 +139,11 @@ fn clip(a: &Args) -> Result<(), String> {
     let src = if src.is_finite() && src >= 1.0 { src } else { 30.0 };
     let o = a.out.as_deref().unwrap();
     let fps = if a.set.iter().any(|s| s == "--fps") { a.fps } else { src.round().min(60.0) as u32 };
-    let fps = if o.ends_with(".gif") { fps.min(50) } else { fps };
+    let fps = if is(o, ".gif") { fps.min(50) } else { fps };
     let keep = src.min(fps as f64);
     let (ow, oh, s) = video::dims(w, h, a.size);
     let th = raster::NIGHT;
-    let mut sk = if o.ends_with(".gif") {
+    let mut sk = if is(o, ".gif") {
         video::Sink::gif(BufWriter::new(std::fs::File::create(o).map_err(e)?), ow, oh, video::palette(th, &edges::inks())).map_err(e)?
     } else {
         video::mp4_sink(o, ow, oh, fps, false).map_err(e)?
@@ -217,6 +220,9 @@ fn flat(p: [u8; 4]) -> Rgb {
 }
 
 fn load(path: &str) -> Result<(Vec<Rgb>, usize, usize), String> {
+    if std::path::Path::new(path).is_dir() {
+        return Err(format!("{path}: is a directory"));
+    }
     let im = image::open(path).map_err(|e| format!("{path}: {e}"))?.to_rgba8();
     let (w, h) = (im.width() as usize, im.height() as usize);
     if w == 0 || h == 0 {
@@ -229,15 +235,21 @@ fn run(a: &Args) -> Result<(), String> {
     if is_clip(&a.input) {
         return clip(a);
     }
-    let doc = if a.input.to_lowercase().ends_with(".svg") {
+    let svg_in = is(&a.input, ".svg");
+    let doc = if svg_in {
         std::fs::read_to_string(&a.input).map_err(|e| format!("{}: {e}", a.input))?
     } else {
         let (px, w, h) = load(&a.input)?;
         let (px, w, h) = quant::shrink(&px, w, h, a.max);
         if a.lines { edges::vectorize(&px, w, h, a.blur, a.edges, a.min_area, None).0 } else { trace::vectorize(&quant::quantize(&px, w, h, a.colors, a.min_area), &px) }
     };
-    let svg_in = a.input.to_lowercase().ends_with(".svg");
     let (w, h, mut shapes) = trace::parse(&doc)?;
+    if svg_in && doc.contains("<text") {
+        eprintln!("note: text is skipped");
+    }
+    if svg_in && doc.contains("Gradient") {
+        eprintln!("note: gradients are drawn in their first stop's colour");
+    }
     if !svg_in {
         trace::smooth(&mut shapes, w, h);
     }
@@ -253,7 +265,7 @@ fn run(a: &Args) -> Result<(), String> {
         }
         an
     };
-    if let Some(o) = a.out.as_deref().filter(|o| o.ends_with(".svg")) {
+    if let Some(o) = a.out.as_deref().filter(|o| is(o, ".svg")) {
         let bg = if lines { raster::NIGHT } else { raster::DARK }.bg;
         std::fs::write(o, html::svg(w, h, bg, &shapes, !svg_in)).map_err(|e| e.to_string())?;
         if !a.window && !a.tui {
@@ -261,12 +273,15 @@ fn run(a: &Args) -> Result<(), String> {
         }
     }
     let an = mk(a.circles);
+    if a.out.as_deref().is_some_and(|o| is(o, ".gif") || is(o, ".mp4")) && an.len * a.sec > 600.0 {
+        eprintln!("note: about {:.0} min of video; a higher --par or lower --sec makes it shorter", an.len * a.sec / 60.0);
+    }
     let vo = video::Opts { size: a.size, fps: a.fps, sec: a.sec };
     let e = |e: std::io::Error| e.to_string();
     match &a.out {
-        Some(o) if o.ends_with(".html") => std::fs::write(o, html::page(&an, a.sec, a.circles, par, a.pts, svg_in)?).map_err(e)?,
-        Some(o) if o.ends_with(".gif") => video::gif(&an, &vo, BufWriter::new(std::fs::File::create(o).map_err(e)?)).map_err(e)?,
-        Some(o) if o.ends_with(".mp4") => video::mp4(&an, &vo, o).map_err(e)?,
+        Some(o) if is(o, ".html") => std::fs::write(o, html::page(&an, a.sec, a.circles, par, a.pts, svg_in)?).map_err(e)?,
+        Some(o) if is(o, ".gif") => video::gif(&an, &vo, BufWriter::new(std::fs::File::create(o).map_err(e)?)).map_err(e)?,
+        Some(o) if is(o, ".mp4") => video::mp4(&an, &vo, o).map_err(e)?,
         _ => {}
     }
     let title = std::path::Path::new(&a.input).file_name().map_or(a.input.clone(), |f| f.to_string_lossy().into());

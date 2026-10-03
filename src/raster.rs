@@ -19,9 +19,25 @@ pub trait Plot {
         1.0
     }
     fn dot(&mut self, x: f64, y: f64, c: Rgb);
+    fn area(&self) -> [f64; 4];
     fn fill(&mut self, loops: &[Vec<Pt>], c: Rgb, nz: bool);
 
     fn line(&mut self, a: Pt, b: Pt, c: Rgb) {
+        let (d, [x0, y0, x1, y1]) = ((b.0 - a.0, b.1 - a.1), self.area());
+        let (mut t0, mut t1) = (0.0f64, 1.0f64);
+        for (p, q) in [(-d.0, a.0 - x0 + 1.0), (d.0, x1 + 1.0 - a.0), (-d.1, a.1 - y0 + 1.0), (d.1, y1 + 1.0 - a.1)] {
+            if p == 0.0 && q < 0.0 {
+                return;
+            }
+            if p != 0.0 {
+                let r = q / p;
+                if p < 0.0 { t0 = t0.max(r) } else { t1 = t1.min(r) }
+            }
+        }
+        if t0 > t1 {
+            return;
+        }
+        let (a, b) = ((a.0 + d.0 * t0, a.1 + d.1 * t0), (a.0 + d.0 * t1, a.1 + d.1 * t1));
         let n = (b.0 - a.0).abs().max((b.1 - a.1).abs()).ceil().max(1.0) as usize;
         for i in 0..=n {
             let f = i as f64 / n as f64;
@@ -98,6 +114,9 @@ impl Img {
 }
 
 impl Plot for Img {
+    fn area(&self) -> [f64; 4] {
+        [0.0, 0.0, self.w as f64, self.h as f64]
+    }
 
     fn dot(&mut self, x: f64, y: f64, c: Rgb) {
         let (x, y) = (x.floor(), y.floor());
@@ -122,11 +141,12 @@ pub struct Aa {
     cov: Vec<u8>,
     hit: Vec<usize>,
     lit: bool,
+    bg: Rgb,
 }
 
 impl Aa {
     pub fn new(w: usize, h: usize, c: Rgb, lw: f64) -> Aa {
-        Aa { im: Img::new(w, h, c), lw, cov: vec![0; w * h], hit: vec![], lit: false }
+        Aa { im: Img::new(w, h, c), lw, cov: vec![0; w * h], hit: vec![], lit: false, bg: c }
     }
 
     fn seg(&mut self, a: Pt, b: Pt, r: f64) {
@@ -182,6 +202,10 @@ impl Aa {
 }
 
 impl Plot for Aa {
+    fn area(&self) -> [f64; 4] {
+        self.im.area()
+    }
+
     fn tiny(&self) -> f64 {
         2.0 * self.lw
     }
@@ -204,7 +228,7 @@ impl Plot for Aa {
     }
 
     fn glow(&mut self, v: &[Pt], closed: bool, c: Rgb) {
-        let bg = self.im.px[0];
+        let bg = self.bg;
         self.lit = true;
         for (k, wd) in [(0.05, 12.0), (0.09, 8.0), (0.14, 5.0), (0.22, 3.0)] {
             self.path(v, closed, [0, 1, 2].map(|j| (bg[j] as f64 + (c[j] as f64 - bg[j] as f64) * k) as u8), wd);
@@ -319,6 +343,7 @@ pub trait Layer: Plot {
 
 impl Layer for Aa {
     fn clear(&mut self, bg: Rgb) {
+        self.bg = bg;
         self.im.px.fill(bg);
     }
     fn copy(&mut self, from: &Self) {
@@ -372,6 +397,16 @@ mod tests {
 
     fn sq(a: f64, b: f64) -> Vec<Pt> {
         vec![(a, a), (b, a), (b, b), (a, b)]
+    }
+
+    #[test]
+    fn far_lines_are_clipped() {
+        let mut im = Img::new(10, 10, [0; 3]);
+        let t = std::time::Instant::now();
+        im.line((-1e9, 5.0), (1e9, 5.0), [9; 3]);
+        im.line((50.0, 50.0), (60.0, 70.0), [9; 3]);
+        assert!(t.elapsed().as_millis() < 50);
+        assert_eq!(count(&im, [9; 3]), 10);
     }
 
     #[test]

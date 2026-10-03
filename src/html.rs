@@ -83,7 +83,7 @@ mod web {
 
     struct Player {
         a: Anim,
-        out: Option<(Cache<Aa>, Aa, f64)>,
+        out: Option<(Cache<Aa>, Aa, [f64; 3])>,
     }
 
     thread_local! {
@@ -117,14 +117,16 @@ mod web {
         P.with(|x| {
             let mut x = x.borrow_mut();
             let Some(p) = x.as_mut() else { return std::ptr::null() };
+            let (w, h) = (w.max(1), h.max(1));
             let s = (w as f64 / p.a.w as f64).min(h as f64 / p.a.h as f64);
-            let (iw, ih) = (((p.a.w as f64 * s) as usize).max(1), ((p.a.h as f64 * s) as usize).max(1));
-            if p.out.as_ref().is_none_or(|o| (o.1.im.w, o.1.im.h) != (iw, ih)) {
-                let lw = (iw.max(ih) as f64 / 640.0).max(1.0);
-                p.out = Some((Cache::new(Aa::new(iw, ih, p.a.th.bg, lw)), Aa::new(iw, ih, p.a.th.bg, lw), s));
+            if p.out.as_ref().is_none_or(|o| (o.1.im.w, o.1.im.h) != (w, h)) {
+                let (iw, ih) = (p.a.w as f64 * s, p.a.h as f64 * s);
+                let lw = (iw.max(ih) / 640.0).max(1.0);
+                let v = [s, -((w as f64 - iw) / 2.0).floor(), -((h as f64 - ih) / 2.0).floor()];
+                p.out = Some((Cache::new(Aa::new(w, h, p.a.th.bg, lw)), Aa::new(w, h, p.a.th.bg, lw), v));
             }
-            let (c, im, s) = p.out.as_mut().unwrap();
-            c.render(&p.a, t, [*s, 0.0, 0.0], im);
+            let (c, im, v) = p.out.as_mut().unwrap();
+            c.render(&p.a, t, *v, im);
             im.im.px.as_ptr() as *const u8
         })
     }

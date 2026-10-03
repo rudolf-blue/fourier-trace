@@ -33,10 +33,10 @@ impl Canvas {
             return (self.base, self.fg[i], self.dots[i]);
         }
         let (x, y) = (i % self.cw * 2, i / self.cw * 4);
-        let px: Vec<Rgb> = (0..8).map(|k| self.bg.px[(y + k / 2) * self.bg.w + x + k % 2]).collect();
-        let on: Vec<usize> = (0..8).filter(|&k| px[k] != self.base).collect();
-        let Some(m) = on.iter().map(|&k| px[k]).max_by_key(|c| on.iter().filter(|&&k| px[k] == *c).count()) else { return (self.base, self.base, 0) };
-        (self.base, m, on.iter().filter(|&&k| px[k] == m).fold(0, |b, &k| b | BITS[k / 2][k % 2]))
+        let px: [Rgb; 8] = std::array::from_fn(|k| self.bg.px[(y + k / 2) * self.bg.w + x + k % 2]);
+        let n = |c: Rgb| px.iter().filter(|&&p| p == c).count();
+        let Some(m) = px.iter().copied().filter(|&p| p != self.base).max_by_key(|&c| n(c)) else { return (self.base, self.base, 0) };
+        (self.base, m, (0..8).filter(|&k| px[k] == m).fold(0, |b, k| b | BITS[k / 2][k % 2]))
     }
 }
 
@@ -53,6 +53,10 @@ impl Layer for Canvas {
 }
 
 impl Plot for Canvas {
+    fn area(&self) -> [f64; 4] {
+        [-self.ox, -self.oy, (self.cw * 2) as f64 - self.ox, (self.ch * 4) as f64 - self.oy]
+    }
+
     fn dot(&mut self, x: f64, y: f64, c: Rgb) {
         let (x, y) = (x + self.ox, y + self.oy);
         if x < 0.0 || y < 0.0 {
@@ -129,11 +133,10 @@ impl Screen {
 pub fn run(mk: &dyn Fn(usize) -> Anim, k: usize, sec: f64) -> io::Result<()> {
     let mut o = io::stdout();
     terminal::enable_raw_mode()?;
-    execute!(o, EnterAlternateScreen, Hide)?;
-    let r = play(&mut o, mk, k, sec);
-    execute!(o, ResetColor, Show, LeaveAlternateScreen)?;
-    terminal::disable_raw_mode()?;
-    r
+    let r = execute!(o, EnterAlternateScreen, Hide).and_then(|_| play(&mut o, mk, k, sec));
+    let back = execute!(o, ResetColor, Show, LeaveAlternateScreen);
+    let raw = terminal::disable_raw_mode();
+    r.and(back).and(raw)
 }
 
 fn play(o: &mut impl Write, mk: &dyn Fn(usize) -> Anim, k: usize, sec: f64) -> io::Result<()> {

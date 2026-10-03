@@ -2,8 +2,8 @@ use crate::quant::oklab;
 use crate::trace::{svg, Shape};
 use crate::Rgb;
 
-pub fn mask(px: &[Rgb], w: usize, h: usize, sigma: f64, frac: f64, prev: Option<&[bool]>) -> Vec<bool> {
-    let g = blur(&px.iter().map(|&p| oklab(p)[0]).collect::<Vec<_>>(), w, h, sigma);
+fn canny(l: &[f32], w: usize, h: usize, sigma: f64, frac: f64, prev: Option<&[bool]>) -> Vec<bool> {
+    let g = blur(l, w, h, sigma);
     let at = |x: usize, y: usize| g[y.min(h - 1) * w + x.min(w - 1)];
     let (mut mag, mut dir) = (vec![0f32; w * h], vec![0u8; w * h]);
     for y in 0..h {
@@ -64,6 +64,9 @@ pub fn mask(px: &[Rgb], w: usize, h: usize, sigma: f64, frac: f64, prev: Option<
 }
 
 fn blur(g: &[f32], w: usize, h: usize, sigma: f64) -> Vec<f32> {
+    if sigma < 0.1 {
+        return g.to_vec();
+    }
     let r = (sigma * 3.0).ceil() as i64;
     let k: Vec<f32> = (-r..=r).map(|i| (-(i * i) as f64 / (2.0 * sigma * sigma)).exp() as f32).collect();
     let ks: f32 = k.iter().sum();
@@ -237,8 +240,9 @@ fn join(mut cs: Vec<Vec<usize>>, w: usize, g: i64) -> Vec<(Vec<usize>, bool)> {
 }
 
 pub fn vectorize(px: &[Rgb], w: usize, h: usize, sigma: f64, frac: f64, min: usize, prev: Option<&[bool]>) -> (String, Vec<bool>) {
-    let mk = mask(px, w, h, sigma, frac, prev);
-    let chroma: Vec<f32> = px.iter().map(|&p| { let o = oklab(p); o[1].hypot(o[2]) }).collect();
+    let ok: Vec<[f32; 3]> = px.iter().map(|&p| oklab(p)).collect();
+    let mk = canny(&ok.iter().map(|o| o[0]).collect::<Vec<_>>(), w, h, sigma, frac, prev);
+    let chroma: Vec<f32> = ok.iter().map(|o| o[1].hypot(o[2])).collect();
     let mut cs: Vec<_> = join(chains(&mk, w, h), w, 3).into_iter().filter(|(c, _)| c.len() >= min.max(3)).collect();
     cs.sort_by_key(|(c, _)| std::cmp::Reverse(c.len()));
     let shapes: Vec<Shape> = cs
@@ -261,6 +265,10 @@ pub fn vectorize(px: &[Rgb], w: usize, h: usize, sigma: f64, frac: f64, min: usi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn mask(px: &[Rgb], w: usize, h: usize, sigma: f64, frac: f64, prev: Option<&[bool]>) -> Vec<bool> {
+        canny(&px.iter().map(|&p| oklab(p)[0]).collect::<Vec<_>>(), w, h, sigma, frac, prev)
+    }
 
     // dark square on white
     fn square() -> Vec<Rgb> {
