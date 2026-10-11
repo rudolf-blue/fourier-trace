@@ -5,9 +5,9 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: rustup target add wasm32-unknown-unknown x86_64-apple-darwin x86_64-pc-windows-gnu
-      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg libx11-dev
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --release
       - run: cargo check --release --all-targets --target x86_64-apple-darwin
